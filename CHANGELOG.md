@@ -4,6 +4,10 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+### Security
+
+- Endpoint settings, the Percepxion password included, can no longer be reached from export templates, config templates, custom links or webhook templates. Before, anyone allowed to write one of those templates could print the endpoint's username and password through a Percepxion source or a linked device.
+
 ## [0.10.0] - 2026-11-24
 
 ### Added

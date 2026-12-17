@@ -15,6 +15,7 @@ from .models import (
     ModelRule,
     PercepxionSource,
     SyncFinding,
+    endpoint_settings,
 )
 
 SYNC_PERM = "netbox_lantronix.sync_percepxionsource"
@@ -57,7 +58,7 @@ class PercepxionSourceView(generic.ObjectView):
         findings = SyncFinding.objects.restrict(request.user, "view").filter(source=instance)
         if last_full:
             findings = findings.filter(job=last_full)
-        cfg = instance.endpoint_config or {}
+        cfg = endpoint_settings(instance) or {}
         findings_table = tables.SyncFindingTable(findings[:200])
         findings_table.configure(request)
         return {

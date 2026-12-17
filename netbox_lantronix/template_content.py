@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 from netbox.plugins import PluginTemplateExtension
 
-from .models import LinkStatusChoices
+from .models import LinkStatusChoices, endpoint_settings
 from .sanitize import host_ip
 
 _PORT = re.compile(r"^Port-0*(\d+)$")
@@ -65,7 +65,7 @@ def console_urls(port):
         ssh_target = f"{host}:{tcp_port}"
         ssh_url = f"ssh://{ssh_target}"
     px_url = None
-    template = (link.source.endpoint_config or {}).get("web_port_url")
+    template = (endpoint_settings(link.source) or {}).get("web_port_url")
     if link.source.percepxion_link and template and template.lower().startswith("https://"):
         try:
             px_url = template.format(

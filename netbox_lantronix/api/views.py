@@ -10,7 +10,13 @@ from rest_framework.views import APIView
 from .. import filtersets
 from ..endpoint_checks import webhook_secrets
 from ..jobs import SyncJob, request_sync, sync_is_active, sync_requests
-from ..models import DeviceLink, DeviceTypeOverride, ModelRule, PercepxionSource
+from ..models import (
+    DeviceLink,
+    DeviceTypeOverride,
+    ModelRule,
+    PercepxionSource,
+    endpoint_settings,
+)
 from ..percepxion.events import MAX_BODY, EventRejected, parse, verify
 from ..sanitize import safe_id
 from ..views import SYNC_PERM, links_for
@@ -101,7 +107,7 @@ class SourceEventsView(APIView):
 
     def post(self, request, pk):
         source = PercepxionSource.objects.filter(pk=pk, enabled=True).first()
-        secrets = webhook_secrets(source.endpoint_config) if source else []
+        secrets = webhook_secrets(endpoint_settings(source)) if source else []
         if not secrets:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         try:

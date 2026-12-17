@@ -190,7 +190,9 @@ class SyncJob(JobRunner):
         endpoint settings."""
         if source is None or not source.enabled:
             raise JobFailed("Source is disabled or deleted")
-        cfg = source.endpoint_config
+        from .models import endpoint_settings
+
+        cfg = endpoint_settings(source)
         if not cfg:
             raise JobFailed(f"Endpoint '{source.endpoint}' is not in plugin configuration")
         # Checked again here: the allowlist can change after a source was saved.
@@ -365,7 +367,9 @@ class WatchJob(JobRunner):
             return
         if source is None or not source.enabled:
             return
-        cfg = source.endpoint_config
+        from .models import endpoint_settings
+
+        cfg = endpoint_settings(source)
         if not cfg or not organization_allowed(cfg, source.organization_id):
             raise JobFailed(
                 f"Endpoint '{source.endpoint}' is missing or isn't configured for this organization"

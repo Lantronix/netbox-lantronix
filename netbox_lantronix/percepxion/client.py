@@ -47,6 +47,9 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset(
 
 TIMEOUT = (30, 60)  # connect, read (seconds)
 PAGE_SIZE = 50
+# Port search takes up to 1,000 rows a page (more is refused), so a fleet's ports are read
+# in a few requests instead of one per 50 ports.
+PORT_PAGE_SIZE = 1000
 MAX_PAGES = 10_000  # guard against a server that never returns a short page
 ITM_DEV_TYPE = "ltrx_itm"
 SYSCONFIG_OPERATION = "show sysconfig"
@@ -202,13 +205,16 @@ class PercepxionClient:
                 f"POST {path} page {page_index + 1} failed: {exc}", pages_read=page_index
             ) from None
 
-    def _search_after_pages(self, path: str, items_key: str, sort: str) -> Iterator[dict]:
+    def _search_after_pages(
+        self, path: str, items_key: str, sort: str, page_size: int = 0
+    ) -> Iterator[dict]:
+        page_size = page_size or PAGE_SIZE
         self._ensure_login()
         search_after: Any = None
         for page_index in range(MAX_PAGES):
             body: dict[str, Any] = {
                 "search_string": "*",
-                "limit": PAGE_SIZE,
+                "limit": page_size,
                 "sort": sort,
                 "order": "asc",
             }
@@ -221,7 +227,7 @@ class PercepxionClient:
                 raise PercepxionUnavailable(f"POST {path} returned unexpected JSON")
             yield from items
             next_after = data.get("sort_last")
-            if len(items) < PAGE_SIZE or next_after in (None, "") or next_after == search_after:
+            if len(items) < page_size or next_after in (None, "") or next_after == search_after:
                 return
             search_after = next_after
 
@@ -233,7 +239,7 @@ class PercepxionClient:
                 yield PxDevice.from_api(raw)
 
     def iter_ports(self) -> Iterator[PxPort]:
-        for raw in self._search_after_pages("/v3/port/search", "result", "name"):
+        for raw in self._search_after_pages("/v3/port/search", "result", "name", PORT_PAGE_SIZE):
             if isinstance(raw, dict):
                 yield PxPort.from_api(raw)
 

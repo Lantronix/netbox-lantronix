@@ -4,6 +4,10 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+### Changed
+
+- The change watch reads every console server's ports with one Percepxion port search, up to 1,000 ports a request, instead of one telemetry read per console server: a few requests per check for any fleet size. Measured on a lab SLC, a moved console cable shows in port search within 20 seconds of the per-server read. The first check after upgrading is a new baseline and syncs nothing. Full syncs also read ports 1,000 a page instead of 50.
+
 ## [0.10.1] - 2026-12-18
 
 ### Security

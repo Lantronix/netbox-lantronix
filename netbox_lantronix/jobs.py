@@ -22,7 +22,7 @@ from .percepxion.client import AuthError, PartialData, PercepxionClient, Percepx
 from .percepxion.resolver import parse_sysconfig, sku_from_sysconfig
 from .percepxion.sync_requests import SyncRequests
 from .percepxion.telemetry import merge_state
-from .percepxion.watch import changed, fingerprint
+from .percepxion.watch import changed, fingerprint, from_port_search
 from .sanitize import clean_text
 
 BACKOFF_MIN = 30
@@ -388,17 +388,13 @@ class WatchJob(JobRunner):
             self.logger.info("No linked console servers to watch")
             return
         org = source.organization_id
-        current, unread = {}, 0
         client = _client(cfg)
         try:
             client.login()
-            for dev in client.iter_devices():
-                if dev.device_id not in linked or org not in dev.org_ids:
-                    continue
-                try:
-                    current[dev.device_id] = fingerprint(client.port_states(dev.device_id, org))
-                except PercepxionUnavailable:
-                    unread += 1  # keeps its last fingerprint, so it's no change
+            # One port search covers every linked console server: a few requests per watch,
+            # not one per server.
+            states = from_port_search(client.iter_ports(), linked, org)
+            current = {device_id: fingerprint(ports) for device_id, ports in states.items()}
         except AuthError:
             _start_backoff(source, cfg)
             raise JobFailed("Percepxion rejected the login for this endpoint") from None
@@ -406,7 +402,10 @@ class WatchJob(JobRunner):
             raise JobFailed(f"Percepxion read failed: {exc}") from None
         finally:
             client.logout()
-        key = f"netbox_lantronix:watch:{source.pk}"
+        # Port-search fingerprints (watch2) differ from the telemetry ones before them; a new
+        # key makes the first run after an upgrade a baseline, not a sync of every server.
+        key = f"netbox_lantronix:watch2:{source.pk}"
+        unread = len(linked - set(current))  # not in port search: they keep their fingerprints
         previous = cache.get(key) or {}
         moved = changed(previous, current)
         kept = {d: fp for d, fp in previous.items() if d in linked and d not in current}

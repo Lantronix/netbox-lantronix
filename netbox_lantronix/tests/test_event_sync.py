@@ -1,6 +1,7 @@
 """Focused sync, sync requests and the change watch, under the NetBox test runner."""
 
 import uuid
+from dataclasses import replace
 from datetime import timedelta
 from unittest import mock
 
@@ -51,6 +52,23 @@ class TwoUnitClient(FakeClient):
         if self.port_state_error:
             raise self.port_state_error
         return dict(TwoUnitClient.states.get(device_id, {}))
+
+    port_search_error = None
+    port_searches = 0
+
+    def iter_ports(self):
+        TwoUnitClient.port_searches += 1
+        if TwoUnitClient.port_search_error:
+            raise TwoUnitClient.port_search_error
+        return iter(self.ports)
+
+
+def search_ports(a_state="Managed", b_state="Managed", b_hostname="sw1"):
+    """Port search as the watch reads it: one row per unit's port 1."""
+    return [
+        replace(px_port(1, name="a1", hostname="sw1", pxid=A, model="C9300"), state=a_state),
+        replace(px_port(1, name="b1", hostname=b_hostname, pxid=B, model="C9300"), state=b_state),
+    ]
 
 
 def fake_percepxion(test):
@@ -199,30 +217,58 @@ class WatchTest(TestCase):
         return job, req
 
     def test_first_check_is_a_baseline(self):
+        TwoUnitClient.ports = search_ports()
         job, req = self.watch()
         req.assert_not_called()
         self.assertEqual(job.data, {"watched": 2, "changed": 0, "unread": 0})
 
-    def test_unplugged_port_requests_a_focused_sync_of_that_unit(self):
+    def test_one_port_search_and_no_per_unit_reads(self):
+        TwoUnitClient.ports, TwoUnitClient.port_searches = search_ports(), 0
+        FakeClient.port_state_calls = []
         self.watch()
-        TwoUnitClient.states = {A: {1: state(1)}, B: {1: state(1, attached=False, hostname="")}}
+        self.assertEqual((TwoUnitClient.port_searches, FakeClient.port_state_calls), (1, []))
+
+    def test_unplugged_port_requests_a_focused_sync_of_that_unit(self):
+        TwoUnitClient.ports = search_ports()
+        self.watch()
+        # Port search keeps the old hostname on a Disconnected port: the state decides.
+        TwoUnitClient.ports = search_ports(b_state="Disconnected")
         job, req = self.watch()
         req.assert_called_once()
         self.assertEqual(set(req.call_args.args[1]), {B})
         self.assertEqual(job.data["changed"], 1)
 
-    def test_unreadable_unit_is_no_change(self):
+    def test_unit_missing_from_port_search_is_no_change(self):
+        TwoUnitClient.ports = search_ports()
         self.watch()
-        TwoUnitClient.port_state_error = PercepxionUnavailable("timeout")
+        TwoUnitClient.ports = search_ports()[:1]
         job, req = self.watch()
         req.assert_not_called()
-        self.assertEqual(job.data["unread"], 2)
+        self.assertEqual(job.data["unread"], 1)
 
-    def test_only_linked_units_are_read(self):
-        Device.objects.get(name="SLC-B").delete()
-        FakeClient.port_state_calls = []
+    def test_failed_port_search_fails_the_check_and_changes_nothing(self):
+        from core.exceptions import JobFailed
+
+        TwoUnitClient.ports = search_ports()
         self.watch()
-        self.assertEqual(FakeClient.port_state_calls, [A])
+        TwoUnitClient.port_search_error = PercepxionUnavailable("timeout")
+        try:
+            with self.assertRaises(JobFailed):
+                self.watch()
+        finally:
+            TwoUnitClient.port_search_error = None
+        TwoUnitClient.ports = search_ports()
+        job, req = self.watch()
+        req.assert_not_called()  # fingerprints survived the failed check
+
+    def test_only_linked_units_are_watched(self):
+        Device.objects.get(name="SLC-B").delete()
+        TwoUnitClient.ports = search_ports()
+        self.watch()
+        TwoUnitClient.ports = search_ports(b_state="Disconnected")
+        job, req = self.watch()
+        req.assert_not_called()
+        self.assertEqual(job.data["watched"], 1)
 
     def test_watch_interval_limits(self):
         self.source.watch_interval = 61

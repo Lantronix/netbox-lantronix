@@ -71,11 +71,16 @@ class PxPort:
     hostname: str
     facts: dict[str, str] = field(default_factory=dict)
     org_ids: frozenset[str] = frozenset()
+    # Discovery state from port search (connection.status): Disconnected, Identifying,
+    # Managed, ... Port search keeps the last device's identity after it leaves, so the state
+    # decides whether anything is attached, never the hostname or model.
+    state: str = ""
 
     @classmethod
     def from_api(cls, raw: dict[str, Any]) -> PxPort:
         hw = raw.get("hardware") or {}
         net = raw.get("network") or {}
+        conn = raw.get("connection") or {}
         return cls(
             device_id=str(raw.get("parent_device_id", "")),
             number=_to_int(raw.get("port_number")),
@@ -89,4 +94,5 @@ class PxPort:
                 "os_version": str(hw.get("os_version") or ""),
             },
             org_ids=_org_ids(raw.get("tenant")),
+            state=str(conn.get("status") or "") if isinstance(conn, dict) else "",
         )

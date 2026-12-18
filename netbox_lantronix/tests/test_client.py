@@ -353,7 +353,15 @@ def test_device_later_page_failure_is_partial_data(server):
 # -- ports -------------------------------------------------------------------------------------
 
 
-def test_port_search_three_pages_no_duplicates(server):
+def test_port_search_asks_for_1000_ports_a_page(server):
+    server.add(*LOGIN, ok_login())
+    server.add(*PORTS, port_page(0, 14))
+    assert len(list(make_client().iter_ports())) == 14
+    assert [b["limit"] for b in server.bodies("/v3/port/search")] == [1000]
+
+
+def test_port_search_three_pages_no_duplicates(server, monkeypatch):
+    monkeypatch.setattr(client_mod, "PORT_PAGE_SIZE", 50)  # paging mechanics, 50-row pages
     server.add(*LOGIN, ok_login())
     server.add(*PORTS, port_page(0, 50), port_page(50, 50), port_page(100, 14))
     ports = list(make_client().iter_ports())
@@ -385,7 +393,8 @@ def test_port_record_fields():
     assert p.org_ids == {"org-0001"}
 
 
-def test_port_later_page_failure_is_partial_data(server):
+def test_port_later_page_failure_is_partial_data(server, monkeypatch):
+    monkeypatch.setattr(client_mod, "PORT_PAGE_SIZE", 50)  # paging mechanics, 50-row pages
     server.add(*LOGIN, ok_login())
     server.add(*PORTS, port_page(0, 50), port_page(50, 50), FakeResponse(502, None))
     seen = []
@@ -396,7 +405,8 @@ def test_port_later_page_failure_is_partial_data(server):
     assert exc.value.pages_read == 2
 
 
-def test_port_search_stops_when_sort_last_does_not_advance(server):
+def test_port_search_stops_when_sort_last_does_not_advance(server, monkeypatch):
+    monkeypatch.setattr(client_mod, "PORT_PAGE_SIZE", 50)  # paging mechanics, 50-row pages
     server.add(*LOGIN, ok_login())
     full = port_page(0, 50)
     stuck = FakeResponse(200, dict(full._payload))

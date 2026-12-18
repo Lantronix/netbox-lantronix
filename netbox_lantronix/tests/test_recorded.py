@@ -45,7 +45,9 @@ def recorded():
         yield queues, sent
 
 
-def test_recorded_sandbox_responses_parse(recorded):
+def test_recorded_sandbox_responses_parse(recorded, monkeypatch):
+    # The recording was made with 50-row port pages.
+    monkeypatch.setattr("netbox_lantronix.percepxion.client.PORT_PAGE_SIZE", 50)
     queues, sent = recorded
     port_pages = [p["response"] for p in queues["/v3/port/search"]]
     raw_devices = queues["/v3/device/search"][0]["response"]["search_results"]

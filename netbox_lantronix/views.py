@@ -9,6 +9,7 @@ from utilities.views import register_model_view
 from . import filtersets, forms, tables
 from .jobs import SyncJob, sync_is_active
 from .models import (
+    CableDrift,
     DeviceLink,
     DeviceTypeOverride,
     LinkStatusChoices,
@@ -240,4 +241,17 @@ class SyncFindingListView(generic.ObjectListView):
     queryset = SyncFinding.objects.select_related("source")
     table = tables.SyncFindingTable
     filterset = filtersets.SyncFindingFilterSet
+    actions = {}
+
+
+#
+# Cable drift
+#
+
+
+@register_model_view(CableDrift, "list", path="", detail=False)
+class CableDriftListView(generic.ObjectListView):
+    queryset = CableDrift.objects.select_related("source", "port", "port__device")
+    table = tables.CableDriftTable
+    filterset = filtersets.CableDriftFilterSet
     actions = {}

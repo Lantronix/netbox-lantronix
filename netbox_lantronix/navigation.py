@@ -31,6 +31,11 @@ menu = PluginMenu(
                     permissions=["netbox_lantronix.view_syncfinding"],
                 ),
                 PluginMenuItem(
+                    link="plugins:netbox_lantronix:cabledrift_list",
+                    link_text="Cable drift",
+                    permissions=["netbox_lantronix.view_cabledrift"],
+                ),
+                PluginMenuItem(
                     link="plugins:netbox_lantronix:devicelink_list",
                     link_text="Device links",
                     permissions=["netbox_lantronix.view_devicelink"],

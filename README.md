@@ -194,6 +194,18 @@ Turn on **Manage console cables** on a source to make Percepxion the source of t
 
 Created cables carry the tag `lantronix-discovered`. Every created or removed cable writes a journal entry on the attached device saying which port and why. It's off by default. The sync user also needs `dcim.view/add/delete_cable`.
 
+### Cable drift
+
+Every sync, full or focused, with cable management on or off, compares NetBox's console cables with what each console server reports, port by port, and keeps a record of each difference under **Lantronix > Cable drift**:
+
+| Drift | Meaning |
+|---|---|
+| Cabled, SLC reports Disconnected | NetBox has a cable on the port; the port has no line signals |
+| Device reported, no cable | The port reports a device that matches one NetBox device, and NetBox has no cable there |
+| Cabled to a different device | NetBox's cable goes to another device than the one the port reports |
+
+A record names the console server port, what NetBox records and what the console server reports, and when it opened. The next sync that sees the port agree closes it and keeps how long it lasted. With cable management on, the sync fixes what it can before it looks, so the records left are the differences it wasn't allowed to fix (see the findings for why). Ports with no telemetry state in a run, such as on a console server that's offline, keep their record as it was. A port whose attached device isn't identified, or matches no NetBox device, has no drift: there's nothing to compare. Filter the list with **Open** to see current drift.
+
 ## Syncing on change
 
 A full sync reads every console server. Three ways to sync just the console servers that changed, within seconds, all of which run a **focused sync**: it reads port state, port names and SSH settings only for those units and changes only their ports and cables. Requests that arrive while a focused sync waits to start join it, so a burst of changes across a few units becomes one run. A focused sync that finds another sync running waits for it and runs after. It records no findings; the next full sync does.

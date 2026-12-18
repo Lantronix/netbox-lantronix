@@ -18,6 +18,7 @@ from utilities.request import NetBoxFakeRequest
 
 from ..bootstrap import CUSTOM_FIELD, ensure_objects
 from ..models import (
+    CableDrift,
     DeviceLink,
     LinkStatusChoices,
     PortFacts,
@@ -202,6 +203,8 @@ def apply_plan(plan: Plan, source, user) -> dict:
         _apply_link_details(plan, source, in_scope, now)
         if source.manage_cables:
             counts["cables"] = _apply_cables(plan, pk_by_pxid, user)
+        # After any cable writes, so drift the sync just fixed isn't recorded.
+        counts["drift"] = _record_drift(plan, source, pk_by_pxid, user, now)
     return counts
 
 
@@ -520,6 +523,62 @@ def _apply_cables(plan: Plan, pk_by_pxid, user) -> dict:
             f"device there (matched on {c.matched_on}).",
         )
     return counts
+
+
+def _cable_text(csp) -> str:
+    """What NetBox records on a console server port: the far end's device and port."""
+    from dcim.models import ConsolePort
+
+    if not csp.cable_id:
+        return "No cable"
+    far = _far_end(csp)
+    if isinstance(far, ConsolePort):
+        return f"{far.device.name} {far.name}"[:200]
+    return "Cabled to something other than a console port"
+
+
+def _record_drift(plan: Plan, source, pk_by_pxid, user, now) -> dict:
+    """Open, update and close drift records for the ports this run observed.
+
+    A port the run didn't observe keeps its open record untouched: its SLC was offline, the
+    read was partial or the run was focused elsewhere."""
+    from dcim.models import ConsoleServerPort
+
+    observed, cables, targets = build_cable_inputs(plan, pk_by_pxid, user)
+    if not observed:
+        return {"opened": 0, "closed": 0, "open": 0}
+    current = {d.port: d for d in plan_cables(observed, cables, targets).drift}
+    ports = ConsoleServerPort.objects.in_bulk([o.port for o in observed])
+    open_records = {
+        r.port_id: r for r in CableDrift.objects.filter(port_id__in=ports, closed__isnull=True)
+    }
+    opened = closed = 0
+    for port_pk, record in open_records.items():
+        d = current.get(port_pk)
+        if d is None or d.kind != record.kind:
+            record.closed = now
+            record.save(update_fields=["closed"])
+            closed += 1
+    for port_pk, d in current.items():
+        record = open_records.get(port_pk)
+        if record is not None and record.kind == d.kind:
+            record.last_seen = now
+            record.reported = d.reported[:200]
+            record.recorded = _cable_text(ports[port_pk])
+            record.save(update_fields=["last_seen", "reported", "recorded"])
+            continue
+        CableDrift.objects.create(
+            source=source,
+            port=ports[port_pk],
+            kind=d.kind,
+            recorded=_cable_text(ports[port_pk]),
+            reported=d.reported[:200],
+            opened=now,
+            last_seen=now,
+        )
+        opened += 1
+    still_open = CableDrift.objects.filter(source=source, closed__isnull=True).count()
+    return {"opened": opened, "closed": closed, "open": still_open}
 
 
 def record_findings(plan: Plan, source, job) -> dict:

@@ -1,7 +1,14 @@
 import django_tables2 as tables
 from netbox.tables import NetBoxTable, columns
 
-from .models import DeviceLink, DeviceTypeOverride, ModelRule, PercepxionSource, SyncFinding
+from .models import (
+    CableDrift,
+    DeviceLink,
+    DeviceTypeOverride,
+    ModelRule,
+    PercepxionSource,
+    SyncFinding,
+)
 
 
 class PercepxionSourceTable(NetBoxTable):
@@ -111,3 +118,57 @@ class SyncFindingTable(NetBoxTable):
             "fix",
         )
         default_columns = ("created", "source", "kind", "device_name", "detail", "fix")
+
+
+def short_duration(delta) -> str:
+    """'3d 4h', '2h 5m', '7m', '40s'."""
+    seconds = max(int(delta.total_seconds()), 0)
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m"
+    return f"{seconds}s"
+
+
+class CableDriftTable(NetBoxTable):
+    source = tables.Column(linkify=True)
+    device = tables.Column(accessor="port__device", linkify=True, verbose_name="Console server")
+    port = tables.Column(linkify=True)
+    kind = columns.ChoiceFieldColumn()
+    duration = tables.Column(empty_values=(), orderable=False)
+    actions = None
+
+    def render_duration(self, record):
+        return short_duration(record.duration)
+
+    class Meta(NetBoxTable.Meta):
+        model = CableDrift
+        fields = (
+            "pk",
+            "id",
+            "source",
+            "device",
+            "port",
+            "kind",
+            "recorded",
+            "reported",
+            "opened",
+            "last_seen",
+            "closed",
+            "duration",
+        )
+        default_columns = (
+            "device",
+            "port",
+            "kind",
+            "recorded",
+            "reported",
+            "opened",
+            "closed",
+            "duration",
+        )

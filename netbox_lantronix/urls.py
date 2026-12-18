@@ -15,4 +15,5 @@ urlpatterns = [
     path("overrides/", include(get_model_urls(app_name, "devicetypeoverride", detail=False))),
     path("overrides/<int:pk>/", include(get_model_urls(app_name, "devicetypeoverride"))),
     path("findings/", include(get_model_urls(app_name, "syncfinding", detail=False))),
+    path("drift/", include(get_model_urls(app_name, "cabledrift", detail=False))),
 ]

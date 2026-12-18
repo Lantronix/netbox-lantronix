@@ -352,6 +352,62 @@ class SyncFinding(models.Model):
         return FindingKindChoices.colors.get(self.kind)
 
 
+class DriftKindChoices(ChoiceSet):
+    DISCONNECTED = "disconnected"
+    NOT_RECORDED = "not_recorded"
+    DIFFERENT_DEVICE = "different_device"
+
+    CHOICES = (
+        (DISCONNECTED, "Cabled, SLC reports Disconnected", "orange"),
+        (NOT_RECORDED, "Device reported, no cable", "blue"),
+        (DIFFERENT_DEVICE, "Cabled to a different device", "red"),
+    )
+
+
+class CableDrift(models.Model):
+    """A console server port where NetBox's cable and the SLC's report disagree.
+
+    One open record per port. A sync that sees the port agree again closes it; a port the sync
+    didn't observe (its SLC offline, a partial read) keeps its record as it was. Plain model:
+    the open and close times are the history, so it isn't change-logged."""
+
+    source = models.ForeignKey(PercepxionSource, on_delete=models.CASCADE, related_name="drift")
+    port = models.ForeignKey(
+        to="dcim.ConsoleServerPort", on_delete=models.CASCADE, related_name="+"
+    )
+    kind = models.CharField(max_length=30, choices=DriftKindChoices)
+    recorded = models.CharField(max_length=200, blank=True)
+    reported = models.CharField(max_length=200, blank=True)
+    opened = models.DateTimeField()
+    last_seen = models.DateTimeField()
+    closed = models.DateTimeField(null=True, blank=True)
+
+    objects = RestrictedQuerySet.as_manager()
+
+    class Meta:
+        ordering = ("-opened",)
+        constraints = (
+            models.UniqueConstraint(
+                fields=("port",),
+                condition=models.Q(closed__isnull=True),
+                name="netbox_lantronix_cabledrift_one_open_per_port",
+            ),
+        )
+
+    def __str__(self):
+        return f"{self.get_kind_display()}: {self.port}"
+
+    def get_kind_color(self):
+        return DriftKindChoices.colors.get(self.kind)
+
+    @property
+    def duration(self):
+        """How long the drift lasted, or has lasted so far."""
+        from django.utils import timezone
+
+        return (self.closed or timezone.now()) - self.opened
+
+
 class PortFacts(NetBoxModel):
     """Attached-device facts Percepxion reports for one console server port."""
 

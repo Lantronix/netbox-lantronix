@@ -4,6 +4,10 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+### Added
+
+- **Cable drift** (Lantronix > Cable drift): each sync records the console server ports where NetBox's console cable and the console server's report disagree (cabled but Disconnected, device reported but no cable, cabled to a different device), with what each side says, when it started and, once resolved, how long it lasted. Works with cable management on or off. Adds a database migration.
+
 ### Changed
 
 - The change watch reads every console server's ports with one Percepxion port search, up to 1,000 ports a request, instead of one telemetry read per console server: a few requests per check for any fleet size. Measured on a lab SLC, a moved console cable shows in port search within 20 seconds of the per-server read. The first check after upgrading is a new baseline and syncs nothing. Full syncs also read ports 1,000 a page instead of 50.

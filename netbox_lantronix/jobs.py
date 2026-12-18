@@ -184,6 +184,13 @@ class SyncJob(JobRunner):
         if "cables" in counts:
             c = counts["cables"]
             self.logger.info(f"Console cables created {c['created']}, deleted {c['deleted']}")
+        drift = counts.get("drift") or {}
+        if drift.get("opened") or drift.get("closed"):
+            log = self.logger.warning if drift["opened"] else self.logger.info
+            log(
+                f"Cable drift: {drift['opened']} opened, {drift['closed']} closed, "
+                f"{drift['open']} open"
+            )
 
     def _check_can_run(self, source, manual, busy_ok=False):
         """Fail the job before any Percepxion call if this run shouldn't happen. Returns the
@@ -241,9 +248,9 @@ class SyncJob(JobRunner):
             )
             synced = plan.seen if focus is None else [d for d in plan.seen if d in focus]
             plan.ssh_ports = self._ssh_ports(client, source, cfg, synced)
-            if source.manage_cables:
-                # Only telemetry says whether a port is plugged in; port search alone is stale.
-                plan.observed = [p for p in px_ports if p.number > 0 and "attached" in p.facts]
+            # For cables and drift. Only telemetry says whether a port is plugged in; a port
+            # without a telemetry state this run is left out, so it is never judged.
+            plan.observed = [p for p in px_ports if p.number > 0 and "attached" in p.facts]
             return plan
         except AuthError:
             _start_backoff(source, cfg)

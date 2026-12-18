@@ -1,6 +1,6 @@
 # Shared code: this file is the same in netbox-lantronix and nautobot-app-ssot-lantronix.
 # scripts/check_shared.py fails CI when the copies differ, so change both.
-"""Chat messages for console port changes and cable drift, for Slack and Microsoft Teams.
+"""Chat messages for console port changes and drift, for Slack and Microsoft Teams.
 
 A sync reads each SLC port's attached-device facts before and after it writes (``PortView``);
 ``port_events`` turns the differences worth a message into ``ChatEvent`` records, and drift that
@@ -29,18 +29,28 @@ TIMEOUT = 10
 FORMATS = ("slack", "teams")
 
 PORT_KINDS = ("attached", "changed", "detached")
-DRIFT_KINDS = ("drift_opened", "drift_resolved")
+DRIFT_KINDS = ("drift_opened", "drift_resolved", "px_drift_opened", "px_drift_resolved")
 TITLES = {
     "attached": "New device on port {port}",
     "changed": "Different device on port {port}",
     "detached": "Device removed from port {port}",
     "drift_opened": "Cable drift on port {port}",
     "drift_resolved": "Cable drift resolved on port {port}",
+    "px_drift_opened": "Percepxion out of step on port {port}",
+    "px_drift_resolved": "Percepxion back in step on port {port}",
 }
 DRIFT_LABELS = {
     "disconnected": "Cabled, SLC reports Disconnected",
     "not_recorded": "Device reported, no cable recorded",
     "different_device": "Cabled to a different device",
+    "percepxion_state": "Percepxion and the SLC show different states",
+    "percepxion_device": "Percepxion and the SLC show different devices",
+}
+# Row labels for the two sides of a drift: cable drift compares the source of truth with what
+# the SLC reports through Percepxion; Percepxion drift compares Percepxion with the SLC itself.
+DRIFT_SIDES = {
+    "percepxion_state": ("Percepxion shows", "SLC shows"),
+    "percepxion_device": ("Percepxion shows", "SLC shows"),
 }
 
 log = logging.getLogger(__name__)
@@ -144,8 +154,9 @@ def drift_event(
     lasted: str = "",
     occurred_at: str | None = None,
 ) -> ChatEvent:
+    prefix = "px_" if drift in DRIFT_SIDES else ""
     return ChatEvent(
-        "drift_opened" if opened else "drift_resolved",
+        prefix + ("drift_opened" if opened else "drift_resolved"),
         source,
         slc,
         port,
@@ -190,10 +201,10 @@ def facts(ev: ChatEvent) -> list[tuple[str, str]]:
             ("SLC", ev.slc),
             ("Port", str(ev.port)),
             ("Drift", DRIFT_LABELS.get(ev.drift, ev.drift)),
-            ("Recorded", ev.recorded),
-            ("Reported", ev.reported),
+            (DRIFT_SIDES.get(ev.drift, ("Recorded", "Reported"))[0], ev.recorded),
+            (DRIFT_SIDES.get(ev.drift, ("Recorded", "Reported"))[1], ev.reported),
         ]
-        if ev.kind == "drift_resolved":
+        if ev.kind.endswith("drift_resolved"):
             rows.append(("Lasted", ev.lasted))
     else:
         rows = [

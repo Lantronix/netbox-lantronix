@@ -36,6 +36,19 @@ menu = PluginMenu(
                     permissions=["netbox_lantronix.view_cabledrift"],
                 ),
                 PluginMenuItem(
+                    link="plugins:netbox_lantronix:percepxiondrift_list",
+                    link_text="Percepxion drift",
+                    permissions=["netbox_lantronix.view_percepxiondrift"],
+                ),
+                PluginMenuItem(
+                    link="plugins:netbox_lantronix:slccheck_list",
+                    link_text="SLC checks",
+                    permissions=["netbox_lantronix.view_slccheck"],
+                    buttons=_add(
+                        "plugins:netbox_lantronix:slccheck_add", "netbox_lantronix.add_slccheck"
+                    ),
+                ),
+                PluginMenuItem(
                     link="plugins:netbox_lantronix:devicelink_list",
                     link_text="Device links",
                     permissions=["netbox_lantronix.view_devicelink"],

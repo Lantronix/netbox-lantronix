@@ -10,7 +10,9 @@ metrics endpoint.
 Names and labels follow the exporter-metrics v1 contract, so dashboards and alert rules built on
 it work. The watch reads device search and port search only, so the contract's telemetry-only
 metrics (port sessions, managed-device uptime, CPU, memory and onboarded time) aren't served.
-``lantronix_cable_drift`` is added.
+``lantronix_cable_drift`` is added, and for SLCs with the direct check on,
+``lantronix_percepxion_drift``, ``lantronix_slc_check_up`` and
+``lantronix_slc_check_last_success_timestamp_seconds``.
 """
 
 from __future__ import annotations
@@ -134,12 +136,24 @@ class Drift:
     kind: str
 
 
+@dataclass(frozen=True)
+class SlcCheck:
+    """One SLC with the direct check on, for ``lantronix_slc_check_*``."""
+
+    device_id: str
+    device: str
+    status: str  # slccheck.STATUSES
+    last_success: float | None = None
+
+
 def families(
     sources: Iterable[tuple[dict | None, float]],
     drift: Iterable[Drift] = (),
     now: float = 0.0,
     version: str = "",
     firmware_targets: dict[str, str] | None = None,
+    percepxion_drift: Iterable[Drift] = (),
+    slc_checks: Iterable[SlcCheck] = (),
 ) -> list[Family]:
     """Metric families from each source's stored snapshot and how old it may get.
 
@@ -298,6 +312,34 @@ def families(
     for d in sorted(drift, key=lambda x: (x.device, x.port, x.kind)):
         cable.add((_label(d.device_id), _label(d.device), _label(d.port), d.kind), 1)
     out.append(cable)
+
+    px_drift = Family(
+        "lantronix_percepxion_drift",
+        "gauge",
+        "1 while Percepxion's port state and the SLC's own report disagree",
+        (*p_labels, "kind"),
+    )
+    for d in sorted(percepxion_drift, key=lambda x: (x.device, x.port, x.kind)):
+        px_drift.add((_label(d.device_id), _label(d.device), _label(d.port), d.kind), 1)
+    c_labels = ("device_id", "device")
+    check_up = Family(
+        "lantronix_slc_check_up",
+        "gauge",
+        "1 when the last direct check read the SLC and compared its ports",
+        c_labels,
+    )
+    check_ok = Family(
+        "lantronix_slc_check_last_success_timestamp_seconds",
+        "gauge",
+        "Unix time of the last direct check that read the SLC",
+        c_labels,
+    )
+    for c in sorted(slc_checks, key=lambda x: (x.device, x.device_id)):
+        key = (_label(c.device_id), _label(c.device))
+        check_up.add(key, 1 if c.status == "ok" else 0)
+        if c.last_success is not None:
+            check_ok.add(key, c.last_success)
+    out += [px_drift, check_up, check_ok]
     return out
 
 

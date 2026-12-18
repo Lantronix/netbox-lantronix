@@ -118,6 +118,20 @@ def test_drift_messages():
     assert facts[-1] == {"title": "Lasted", "value": "2h 5m"}
 
 
+def test_percepxion_drift_messages_name_both_sides():
+    opened = drift_event(True, "NetBox", "SLC-A", 3, "percepxion_state", "Managed", "Disconnected")
+    slack = render_slack(opened)
+    assert slack["blocks"][0]["text"]["text"] == "Percepxion out of step on port 3"
+    lines = slack["blocks"][1]["text"]["text"]
+    assert "*Percepxion shows:* Managed" in lines and "*SLC shows:* Disconnected" in lines
+    resolved = drift_event(
+        False, "NetBox", "SLC-A", 3, "percepxion_state", "Managed", "Disconnected", "15m"
+    )
+    assert resolved.kind == "px_drift_resolved"
+    facts = render_teams(resolved)["attachments"][0]["content"]["body"][1]["facts"]
+    assert facts[-1] == {"title": "Lasted", "value": "15m"}
+
+
 def test_port_number():
     assert (port_number("Port-07"), port_number("Port-48"), port_number("Console")) == (
         7,

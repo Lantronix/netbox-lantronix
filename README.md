@@ -138,6 +138,14 @@ PLUGINS_CONFIG = {
         # "firmware_targets": {"SLC": "9.8.0.0R19"},
         # Optional, chat: Slack or Teams incoming webhooks (see Chat).
         # "chat_webhooks": [{"format": "slack", "url": os.environ["LANTRONIX_SLACK_WEBHOOK"]}],
+        # Optional, direct SLC check: the SLC login it uses (see Direct SLC check).
+        # "slc_login": {
+        #     "username": "portcheck",
+        #     "password": os.environ["LANTRONIX_SLC_PASSWORD"],
+        #     "password_changed": "2026-12-18",  # warns 90 days after this date
+        #     "interval_minutes": 15,            # 5 to 1440
+        #     "networks": ["10.20.0.0/16"],      # required: the only networks a check reaches
+        # },
     },
 }
 ```
@@ -226,6 +234,26 @@ It takes signed Percepxion events (webhook-payload v1: HMAC-SHA256 over `<timest
 
 **Sync API.** `POST /api/plugins/lantronix/sources/<id>/sync/` with `{"device_ids": ["<Percepxion device ID>", ...]}` (1 to 500) requests a focused sync and answers 202, even while another sync runs. Without a body it queues a full sync as **Sync now** does: 202 with the job, or 409 when a run is already queued or running. Both need an API token whose user has the sync permission.
 
+## Direct SLC check
+
+Percepxion's view of a port can differ from the SLC's own, for example after an interruption in the SLC's connection to Percepxion. Where NetBox can reach an SLC over HTTPS, the change watch can read the SLC's port list from the SLC itself and compare it with Percepxion's. It's off until you add an **SLC check** for a console server (Lantronix > SLC checks), and it needs the [change watch](#syncing-on-change) on for the source.
+
+**The login.** The SLC has no read-only right. The least that can read ports is a local user with only the **Device Port Operations** (`do`) right and its data, listen and clear ports set to an unused port such as U1, so it can't open, watch or clear any device console. On each SLC's CLI:
+
+```
+set localusers add portcheck group default permissions do dataports U1 listenports U1 clearports U1
+```
+
+Set `networks` (required) to your SLCs' management networks: a check never connects, or sends the login, anywhere else, whatever an SLC's IP address is changed to. Loopback, link-local, multicast and reserved addresses are always refused. Set the same password on each SLC and put the login in `slc_login` (see [Configuration](#configuration)), read from the environment like the Percepxion password. It's never stored in the database. After each read the check reports, as a warning, any right or device port the SLC says the login has beyond that. It also warns 90 days after `password_changed`, or when it isn't set. Use a local SLC user: directory logins (TACACS+, RADIUS, LDAP) aren't supported for this check yet.
+
+**The certificate.** SLCs use self-signed certificates, so each check pins the SLC's certificate by SHA-256 fingerprint, and the comparison happens in the TLS handshake: no login is sent to an SLC whose certificate doesn't match. Paste the fingerprint into the check, with or without colons, from your own record of the certificate (for example `openssl x509 -noout -fingerprint -sha256 -in slc.pem`). If you leave it empty, the first check reads only the certificate the SLC offers, sends nothing else, and shows that fingerprint on the check; compare it with the SLC's before you pin it from **Edit**. A pin holds only for the address it was set for: the address the offered fingerprint was read from, or the SLC's address when you paste one in. If the SLC's address changes (its primary IP or its Percepxion management IP), the check sends no login, shows what the new address offers, and waits for you to pin again; editing an IP address is not enough to redirect the login. A replaced certificate stops the check the same way. **Pin the offered certificate** pins exactly the fingerprint shown on the page; if a later check recorded a different one, the form refuses and shows the new one.
+
+**What a check does.** At most once per `interval_minutes`, right after the change watch's port search, for each SLC Percepxion shows connected: it signs in, reads `GET /api/v2/ports` once, signs out, and compares each port's discovery state, and, when both sides show the same attached state, the attached device's hostname. Up to four SLCs are read at a time; a 16-port SLC takes about 4 seconds. Its address is the device's primary IP, else the management IP Percepxion reports. Loopback and link-local addresses are refused. A port the SLC changed in the last two minutes isn't compared yet.
+
+**Percepxion drift.** A difference seen on two checks in a row, with the same values, opens a record under **Lantronix > Percepxion drift**: the port, what Percepxion shows, what the SLC shows, and when it opened. A check that compares the port and finds agreement closes it with how long it lasted. A check that can't read the SLC leaves records as they are. Turning a check off closes its records. Each opened and resolved record is posted to [chat](#chat).
+
+Each check writes one line to the watch job's log: the SLC, the login used, how many ports it read and how long it took. The SLC's own audit log records each REST login. Its results (when it last ran and read, any warnings, and why it couldn't compare) are on the check's page and in the [metrics](#metrics).
+
 ## Chat
 
 Every sync, full or focused, can post console port changes and cable drift to Slack or Microsoft Teams through incoming webhooks. List them in `chat_webhooks` (see [Configuration](#configuration)): `format` is `slack` for a Slack incoming webhook or `teams` for a Teams Workflows webhook, which gets an Adaptive Card. A webhook URL is a credential, so read it from the environment as the Percepxion password is. The plugin refuses to start with an entry that isn't `https://` or names another format.
@@ -237,12 +265,14 @@ Every sync, full or focused, can post console port changes and cable drift to Sl
 | Device removed from port N | A port that had a device now has none (the message names the device that was there) |
 | Cable drift on port N | Cable drift opened (see [Cable drift](#cable-drift)) |
 | Cable drift resolved on port N | Cable drift closed, with how long it lasted |
+| Percepxion out of step on port N | Percepxion drift opened (see [Direct SLC check](#direct-slc-check)) |
+| Percepxion back in step on port N | Percepxion drift closed, with how long it lasted |
 
 Each message lists the console server, port, model, hostname and state (or, for drift, what's recorded and what's reported). State changes while a device stays attached, last-seen updates and label edits aren't posted, and neither is anything from a console server's first sync. A run posts at most 20 messages; the rest become one "N more console port changes" message. Values that attached devices report are cut to 100 characters and escaped, so a device can't add mentions, links or formatting. A failed post is logged with its HTTP status, never the URL, and retried once after 5 seconds; it never fails or holds up the sync. Messages are posted after the sync's writes are saved.
 
 ## Metrics
 
-`GET /api/plugins/lantronix/metrics/` serves Prometheus metrics for your console servers, built from what each source's change watch last read. A scrape never calls Percepxion. It needs a NetBox API token whose user may view Percepxion sources; a scrape without one is refused, and a token reports only the sources and cable drift its user may view. Sources with the change watch off have nothing to report.
+`GET /api/plugins/lantronix/metrics/` serves Prometheus metrics for your console servers, built from what each source's change watch last read. A scrape never calls Percepxion. It needs a NetBox API token whose user may view Percepxion sources; a scrape without one is refused, and a token reports only the sources, drift and SLC checks its user may view. Sources with the change watch off have nothing to report.
 
 ```yaml
 scrape_configs:
@@ -272,6 +302,9 @@ Each change watch run adds one Percepxion device search to its port search, for 
 | `percepxion_port_attached` | `device_id`, `device`, `port` | 1 unless the port is Disconnected |
 | `percepxion_managed_device_info` | plus `hostname`, `make`, `os`, `os_version`, `model` | 1 per attached device |
 | `lantronix_cable_drift` | `device_id`, `device`, `port`, `kind` | 1 per open cable drift |
+| `lantronix_percepxion_drift` | `device_id`, `device`, `port`, `kind` | 1 per open Percepxion drift (`state` or `device`) |
+| `lantronix_slc_check_up` | `device_id`, `device` | 1 when the last direct check read the SLC, per enabled check |
+| `lantronix_slc_check_last_success_timestamp_seconds` | `device_id`, `device` | Time of the last direct check that read the SLC |
 
 The names and labels are a stable contract, so dashboards and alert rules built on them keep working across releases. Port sessions and managed-device uptime, CPU, memory and onboarded time need per-unit telemetry reads, which the watch doesn't make, so they aren't served.
 
@@ -286,6 +319,8 @@ Set `firmware_targets` in the plugin configuration to report firmware drift: `{"
 | `netbox_lantronix.view_*` | see sources, links, rules, overrides, findings and run history |
 | `netbox_lantronix.approve_devicelink` | approve pending device adoptions, together with `dcim.change_device` on the device being adopted |
 | `netbox_lantronix.add/change_modelrule`, `..._devicetypeoverride` | resolve ambiguous models |
+| `netbox_lantronix.add/change/delete_slccheck` | add or remove a direct SLC check, turn it on or off; changes are in the change log |
+| `netbox_lantronix.pin_slccheck` | set or move a check's certificate pin, which decides where the SLC login may go. Grant it only to people you'd trust with that login |
 
 The sync user needs `dcim.view/add/change_device` and `dcim.view/change_consoleserverport`, plus view on device types, sites, roles and platforms. Constrain these with NetBox object permissions, for example to one site, and the plugin stays inside them. A run that would write a device or port outside them fails as a whole, with the reason on the job, and changes no device or port. The plugin's own records (device links, port facts and findings) aren't covered by those permissions. A device that NetBox's own validation rejects is skipped with a "conflict" finding, and the rest of the run goes on.
 

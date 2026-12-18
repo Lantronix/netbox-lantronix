@@ -20,7 +20,9 @@ from ..models import (
     DeviceTypeOverride,
     LinkStatusChoices,
     ModelRule,
+    PercepxionDrift,
     PercepxionSource,
+    SlcCheck,
     endpoint_settings,
 )
 from ..percepxion import metrics
@@ -165,6 +167,12 @@ class ModelRuleViewSet(NetBoxModelViewSet):
     filterset_class = filtersets.ModelRuleFilterSet
 
 
+class SlcCheckViewSet(NetBoxModelViewSet):
+    queryset = SlcCheck.objects.select_related("link", "link__device")
+    serializer_class = serializers.SlcCheckSerializer
+    filterset_class = filtersets.SlcCheckFilterSet
+
+
 class DeviceTypeOverrideViewSet(NetBoxModelViewSet):
     queryset = DeviceTypeOverride.objects.all()
     serializer_class = serializers.DeviceTypeOverrideSerializer
@@ -178,9 +186,9 @@ class MetricsView(APIView):
     """Prometheus metrics from what each source's change watch last stored. A scrape never
     calls Percepxion.
 
-    Needs a NetBox token (or session) whose user may view Percepxion sources; only the sources
-    and cable drift that user may view are reported. Sources with the change watch off have
-    nothing to report and are left out."""
+    Needs a NetBox token (or session) whose user may view Percepxion sources; only the sources,
+    cable drift, Percepxion drift and SLC checks that user may view are reported. Sources with
+    the change watch off have nothing to report and are left out."""
 
     permission_classes = (permissions.IsAuthenticated,)
 
@@ -209,8 +217,44 @@ class MetricsView(APIView):
             now=timezone.now().timestamp(),
             version=__version__,
             firmware_targets=get_plugin_config("netbox_lantronix", "firmware_targets") or {},
+            percepxion_drift=self._percepxion_drift(request.user, sources, names),
+            slc_checks=self._slc_checks(request.user, sources, names),
         )
         return HttpResponse(metrics.render(fams), content_type=metrics.CONTENT_TYPE)
+
+    @staticmethod
+    def _percepxion_drift(user, sources, names):
+        records = (
+            PercepxionDrift.objects.restrict(user, "view")
+            .filter(link__source__in=sources, closed__isnull=True)
+            .select_related("link", "link__device")
+        )
+        return [
+            metrics.Drift(
+                r.link.percepxion_device_id,
+                names.get(r.link.percepxion_device_id) or r.link.device.name or "",
+                str(r.port_number),
+                r.kind,
+            )
+            for r in records
+        ]
+
+    @staticmethod
+    def _slc_checks(user, sources, names):
+        checks = (
+            SlcCheck.objects.restrict(user, "view")
+            .filter(link__source__in=sources, enabled=True)
+            .select_related("link", "link__device")
+        )
+        return [
+            metrics.SlcCheck(
+                c.link.percepxion_device_id,
+                names.get(c.link.percepxion_device_id) or c.link.device.name or "",
+                c.status,
+                c.last_success.timestamp() if c.last_success else None,
+            )
+            for c in checks
+        ]
 
     @staticmethod
     def _drift(user, sources, names):

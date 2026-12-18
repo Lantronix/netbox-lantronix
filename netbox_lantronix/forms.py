@@ -5,8 +5,9 @@ from netbox.plugins import get_plugin_config
 from utilities.forms.fields import DynamicModelChoiceField
 from utilities.forms.rendering import FieldSet
 
-from .models import DeviceTypeOverride, ModelRule, PercepxionSource
+from .models import DeviceLink, DeviceTypeOverride, ModelRule, PercepxionSource, SlcCheck
 from .percepxion.resolver import resolve_sku
+from .percepxion.slccheck import normalize_pin, pin_display
 
 
 def _endpoint_choices():
@@ -93,3 +94,84 @@ class DeviceTypeOverrideForm(NetBoxModelForm):
     class Meta:
         model = DeviceTypeOverride
         fields = ("source", "percepxion_device_id", "device_type", "tags")
+
+
+class SlcCheckForm(NetBoxModelForm):
+    link = DynamicModelChoiceField(queryset=DeviceLink.objects.all(), label="Console server link")
+    # Longer than the stored 64 hex digits: colons and an "SHA256 Fingerprint=" prefix are
+    # accepted and removed.
+    cert_sha256 = forms.CharField(
+        required=False,
+        max_length=200,
+        label="Certificate SHA-256",
+        help_text="Fingerprint of the SLC's HTTPS certificate, with or without colons. "
+        "No login is sent until it matches",
+    )
+    trust_offered = forms.BooleanField(
+        required=False,
+        label="Pin the offered certificate",
+        help_text="Compare the fingerprint below with the SLC's own certificate first",
+    )
+
+    # The fingerprint the admin was shown. Pinned only if it is still the one on record, so a
+    # check that records another fingerprint while the form is open can't swap it in.
+    offered_seen = forms.CharField(required=False, widget=forms.HiddenInput)
+
+    fieldsets = (
+        FieldSet(
+            "link", "enabled", "cert_sha256", "trust_offered", "offered_seen", name="Direct check"
+        ),
+    )
+
+    class Meta:
+        model = SlcCheck
+        fields = ("link", "enabled", "cert_sha256", "tags")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._prior = self.instance.pin_state()
+        self._pinned = self._prior[2]
+        self.pin_change = False
+        offered = getattr(self.instance, "offered_sha256", "")
+        if offered and self.instance.pk:
+            self.fields["trust_offered"].help_text = (
+                f"The SLC at {self.instance.offered_address or 'an unknown address'} offered "
+                f"{pin_display(offered)} on the last check. "
+                + self.fields["trust_offered"].help_text
+            )
+            self.fields["offered_seen"].initial = offered
+        else:
+            del self.fields["trust_offered"]
+            del self.fields["offered_seen"]
+
+    def clean_cert_sha256(self):
+        value = self.cleaned_data.get("cert_sha256") or ""
+        if not value.strip():
+            return ""
+        try:
+            return normalize_pin(value)
+        except ValueError as exc:
+            raise forms.ValidationError(str(exc)) from None
+
+    def clean(self):
+        super().clean()
+        if self.cleaned_data.get("trust_offered"):
+            seen = self.cleaned_data.get("offered_seen") or ""
+            if not seen or seen != self.instance.offered_sha256:
+                raise forms.ValidationError(
+                    "The SLC offered a different certificate since this page loaded. "
+                    "Compare the new fingerprint, then pin it."
+                )
+            self.cleaned_data["cert_sha256"] = seen
+            # The address the fingerprint was read from, not wherever the device points now.
+            self._pinned = self.instance.offered_address
+            self.pin_change = True
+        else:
+            cert = self.cleaned_data.get("cert_sha256") or ""
+            self._pinned = SlcCheck.pinned_after(self._prior, cert, self.cleaned_data.get("link"))
+            self.pin_change = SlcCheck.is_pin_change(self._prior, cert, self._pinned)
+        return self.cleaned_data
+
+    def save(self, *args, **kwargs):
+        self.instance.pinned_address = self._pinned
+        return super().save(*args, **kwargs)

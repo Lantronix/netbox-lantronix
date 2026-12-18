@@ -17,6 +17,7 @@ from django.utils import timezone
 from netbox.jobs import JobRunner
 from netbox.plugins import get_plugin_config
 
+from . import slc_checks
 from .endpoint_checks import organization_allowed
 from .percepxion import chat, metrics
 from .percepxion.chat import port_events
@@ -462,7 +463,13 @@ class WatchJob(JobRunner):
             self.logger.info(
                 f"Ports changed on {len(moved)} console server(s); focused sync requested"
             )
-        self.job.data = {"watched": len(current), "changed": len(moved), "unread": unread}
+        data = {"watched": len(current), "changed": len(moved), "unread": unread}
+        # Direct SLC checks compare against this port search, so they run right after it.
+        events = slc_checks.run(source, states, devices, now, self.logger)
+        chat_targets = _chat_targets() if events else []
+        if chat_targets:
+            data["chat"] = chat.Poster(chat_targets, "NetBox", logger=self.logger).post(events)
+        self.job.data = data
 
 
 def _chat_targets() -> list:

@@ -8,7 +8,14 @@ from dcim.api.serializers import (
 from netbox.api.serializers import NetBoxModelSerializer
 from rest_framework import serializers
 
-from ..models import DeviceLink, DeviceTypeOverride, ModelRule, PercepxionSource, PortFacts
+from ..models import (
+    DeviceLink,
+    DeviceTypeOverride,
+    ModelRule,
+    PercepxionSource,
+    PortFacts,
+    SlcCheck,
+)
 
 
 class PercepxionSourceSerializer(NetBoxModelSerializer):
@@ -169,3 +176,93 @@ class PortFactsSerializer(NetBoxModelSerializer):
 
         row = ConsoleServerPort.objects.filter(pk=obj.port_id).values_list("description", flat=True)
         return row.first() or ""
+
+
+class SlcCheckSerializer(NetBoxModelSerializer):
+    url = serializers.HyperlinkedIdentityField(
+        view_name="plugins-api:netbox_lantronix-api:slccheck-detail"
+    )
+    link = DeviceLinkSerializer(nested=True)
+    cert_sha256 = serializers.CharField(required=False, allow_blank=True, max_length=200)
+
+    def validate_cert_sha256(self, value):
+        from ..percepxion.slccheck import normalize_pin
+
+        if not (value or "").strip():
+            return ""
+        try:
+            return normalize_pin(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from None
+
+    class Meta:
+        model = SlcCheck
+        fields = (
+            "id",
+            "url",
+            "display",
+            "link",
+            "enabled",
+            "cert_sha256",
+            "pinned_address",
+            "status",
+            "message",
+            "offered_sha256",
+            "offered_address",
+            "checked",
+            "last_success",
+            "warnings",
+            "tags",
+            "created",
+            "last_updated",
+        )
+        read_only_fields = (
+            "pinned_address",
+            "offered_address",
+            "status",
+            "message",
+            "offered_sha256",
+            "checked",
+            "last_success",
+            "warnings",
+        )
+        brief_fields = ("id", "url", "display", "enabled", "status")
+
+    def validate(self, data):
+        # Before super(): NetBox's validate() copies the new values onto the instance.
+        from ..models import may_pin
+
+        request = self.context.get("request")
+        prior = self.instance.pin_state() if self.instance else ("", None, "")
+        cert = data.get("cert_sha256", prior[0])
+        link = data.get("link", self.instance.link if self.instance else None)
+        self._pinned = SlcCheck.pinned_after(prior, cert, link)
+        self._pin_change = SlcCheck.is_pin_change(prior, cert, self._pinned)
+        if self._pin_change and request is not None and not may_pin(request.user, self.instance):
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied(
+                "Setting or moving a certificate pin needs the pin_slccheck permission"
+            )
+        return super().validate(data)
+
+    def _check_saved(self, obj):
+        # Checked again on the saved object; the API view's transaction rolls it back.
+        from ..models import may_pin
+
+        request = self.context.get("request")
+        if self._pin_change and request is not None and not may_pin(request.user, obj):
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied(
+                "Setting or moving a certificate pin needs the pin_slccheck permission"
+            )
+        return obj
+
+    def create(self, validated_data):
+        validated_data["pinned_address"] = self._pinned
+        return self._check_saved(super().create(validated_data))
+
+    def update(self, instance, validated_data):
+        validated_data["pinned_address"] = self._pinned
+        return self._check_saved(super().update(instance, validated_data))

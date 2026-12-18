@@ -14,7 +14,9 @@ from .models import (
     DeviceTypeOverride,
     LinkStatusChoices,
     ModelRule,
+    PercepxionDrift,
     PercepxionSource,
+    SlcCheck,
     SyncFinding,
     endpoint_settings,
 )
@@ -254,4 +256,80 @@ class CableDriftListView(generic.ObjectListView):
     queryset = CableDrift.objects.select_related("source", "port", "port__device")
     table = tables.CableDriftTable
     filterset = filtersets.CableDriftFilterSet
+    actions = {}
+
+
+#
+# Direct SLC checks
+#
+
+
+@register_model_view(SlcCheck, "list", path="", detail=False)
+class SlcCheckListView(generic.ObjectListView):
+    queryset = SlcCheck.objects.select_related("link", "link__device")
+    table = tables.SlcCheckTable
+    filterset = filtersets.SlcCheckFilterSet
+
+
+@register_model_view(SlcCheck)
+class SlcCheckView(generic.ObjectView):
+    queryset = SlcCheck.objects.select_related("link", "link__device", "link__source")
+
+    def get_extra_context(self, request, instance):
+        drift = PercepxionDrift.objects.restrict(request.user, "view").filter(
+            link=instance.link, closed__isnull=True
+        )
+        return {"open_drift": drift.order_by("port_number")}
+
+
+@register_model_view(SlcCheck, "add", detail=False)
+@register_model_view(SlcCheck, "edit")
+class SlcCheckEditView(generic.ObjectEditView):
+    queryset = SlcCheck.objects.all()
+    form = forms.SlcCheckForm
+
+    def post(self, request, *args, **kwargs):
+        # The form can't see the user, so the pin permission is checked on the way in.
+        self.form = _pin_guarded_form(request.user)
+        return super().post(request, *args, **kwargs)
+
+
+_PIN_DENIED = "Setting or moving a certificate pin needs the pin_slccheck permission"
+
+
+def _pin_guarded_form(user):
+    from utilities.exceptions import PermissionsViolation
+
+    from .models import may_pin
+
+    class Guarded(forms.SlcCheckForm):
+        def clean(self):
+            data = super().clean()
+            if self.pin_change and not may_pin(user, self.instance if self.instance.pk else None):
+                from django.core.exceptions import ValidationError
+
+                raise ValidationError(_PIN_DENIED)
+            return data
+
+        def save(self, *args, **kwargs):
+            obj = super().save(*args, **kwargs)
+            # Checked again on the saved object: a constraint such as one site applies to
+            # where the check points now. The edit view rolls the save back.
+            if self.pin_change and not may_pin(user, obj):
+                raise PermissionsViolation(_PIN_DENIED)
+            return obj
+
+    return Guarded
+
+
+@register_model_view(SlcCheck, "delete")
+class SlcCheckDeleteView(generic.ObjectDeleteView):
+    queryset = SlcCheck.objects.all()
+
+
+@register_model_view(PercepxionDrift, "list", path="", detail=False)
+class PercepxionDriftListView(generic.ObjectListView):
+    queryset = PercepxionDrift.objects.select_related("link", "link__device")
+    table = tables.PercepxionDriftTable
+    filterset = filtersets.PercepxionDriftFilterSet
     actions = {}

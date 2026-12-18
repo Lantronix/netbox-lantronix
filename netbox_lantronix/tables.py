@@ -6,7 +6,9 @@ from .models import (
     DeviceLink,
     DeviceTypeOverride,
     ModelRule,
+    PercepxionDrift,
     PercepxionSource,
+    SlcCheck,
     SyncFinding,
 )
 from .percepxion.chat import short_duration
@@ -154,6 +156,73 @@ class CableDriftTable(NetBoxTable):
             "kind",
             "recorded",
             "reported",
+            "opened",
+            "closed",
+            "duration",
+        )
+
+
+class SlcCheckTable(NetBoxTable):
+    device = tables.Column(accessor="link__device", linkify=True, verbose_name="Console server")
+    link = tables.Column(linkify=True, verbose_name="Device link")
+    enabled = columns.BooleanColumn()
+    status = columns.ChoiceFieldColumn()
+    pinned = columns.BooleanColumn(accessor="cert_sha256", verbose_name="Pinned")
+    warnings = tables.Column(empty_values=(), orderable=False)
+
+    def render_warnings(self, record):
+        return len(record.warnings or []) or "\u2014"
+
+    class Meta(NetBoxTable.Meta):
+        model = SlcCheck
+        fields = (
+            "pk",
+            "id",
+            "device",
+            "link",
+            "enabled",
+            "pinned",
+            "status",
+            "message",
+            "checked",
+            "last_success",
+            "warnings",
+            "actions",
+        )
+        default_columns = ("device", "enabled", "pinned", "status", "checked", "warnings")
+
+
+class PercepxionDriftTable(NetBoxTable):
+    device = tables.Column(accessor="link__device", linkify=True, verbose_name="Console server")
+    port_number = tables.Column(verbose_name="Port")
+    kind = columns.ChoiceFieldColumn()
+    duration = tables.Column(empty_values=(), orderable=False)
+    actions = None
+
+    def render_duration(self, record):
+        return short_duration(record.duration)
+
+    class Meta(NetBoxTable.Meta):
+        model = PercepxionDrift
+        fields = (
+            "pk",
+            "id",
+            "device",
+            "port_number",
+            "kind",
+            "percepxion",
+            "slc",
+            "opened",
+            "last_seen",
+            "closed",
+            "duration",
+        )
+        default_columns = (
+            "device",
+            "port_number",
+            "kind",
+            "percepxion",
+            "slc",
             "opened",
             "closed",
             "duration",

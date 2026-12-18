@@ -17,6 +17,7 @@ class NetBoxLantronixConfig(PluginConfig):
         "endpoints": {},
         "firmware_targets": {},
         "chat_webhooks": [],
+        "slc_login": {},
     }
 
     def ready(self):
@@ -31,6 +32,14 @@ class NetBoxLantronixConfig(PluginConfig):
         try:
             targets(get_plugin_config(self.name, "chat_webhooks"))
         except ChatConfigError as exc:
+            from django.core.exceptions import ImproperlyConfigured
+
+            raise ImproperlyConfigured(f"netbox_lantronix: {exc}") from None
+        from .slc_checks import SlcLoginConfigError, login_settings
+
+        try:
+            login_settings(get_plugin_config(self.name, "slc_login"))
+        except SlcLoginConfigError as exc:
             from django.core.exceptions import ImproperlyConfigured
 
             raise ImproperlyConfigured(f"netbox_lantronix: {exc}") from None

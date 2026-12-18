@@ -10,6 +10,7 @@ router.register("sources", views.PercepxionSourceViewSet)
 router.register("links", views.DeviceLinkViewSet)
 router.register("rules", views.ModelRuleViewSet)
 router.register("overrides", views.DeviceTypeOverrideViewSet)
+router.register("slc-checks", views.SlcCheckViewSet)
 
 urlpatterns = [
     path("metrics/", views.MetricsView.as_view(), name="metrics"),

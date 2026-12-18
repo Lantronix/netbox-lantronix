@@ -4,6 +4,7 @@
 
 from netbox_lantronix.percepxion.metrics import (
     Drift,
+    SlcCheck,
     families,
     render,
     snapshot,
@@ -179,6 +180,21 @@ def test_drift_metric_and_text_format():
     assert 'percepxion_exporter_errors_total{stage="login"} 0.0' in text
     assert "percepxion_exporter_up 1.0" in text
     assert text.endswith("\n")
+
+
+def test_direct_check_metrics():
+    px = [Drift("d1", "slc-a", "3", "state")]
+    checks = [SlcCheck("d1", "slc-a", "ok", NOW - 60), SlcCheck("d2", "slc-b", "pin_mismatch")]
+    fams = by_name(families([(stored(), 300)], now=NOW, percepxion_drift=px, slc_checks=checks))
+    assert fams["lantronix_percepxion_drift"].samples == [(("d1", "slc-a", "3", "state"), 1.0)]
+    assert fams["lantronix_percepxion_drift"].labels == ("device_id", "device", "port", "kind")
+    up = dict(fams["lantronix_slc_check_up"].samples)
+    assert up == {("d1", "slc-a"): 1.0, ("d2", "slc-b"): 0.0}
+    last = fams["lantronix_slc_check_last_success_timestamp_seconds"].samples
+    assert last == [(("d1", "slc-a"), NOW - 60)]
+    # With the check off everywhere the families are served empty, so queries don't error.
+    empty = by_name(families([(stored(), 300)], now=NOW))
+    assert empty["lantronix_slc_check_up"].samples == []
 
 
 def test_label_values_are_escaped_and_cleaned():

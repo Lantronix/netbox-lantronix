@@ -34,7 +34,7 @@ def target(expr, ref="A", table=False, legend=None):
     return t
 
 
-def stat(title, expr, x, y, w=3, unit="none", steps=None, mappings=None, description=""):
+def stat(title, expr, x, y, w=6, unit="none", steps=None, mappings=None, description=""):
     return {
         "id": next(_ids),
         "type": "stat",
@@ -149,37 +149,37 @@ def build():
         stat(
             "Connected",
             f"sum(percepxion_device_up{SEL}) or vector(0)",
-            3,
+            6,
             y,
             steps=[{"color": "green", "value": None}],
         ),
         stat(
             "Not connected",
             f"count(percepxion_device_up{SEL} == 0) or vector(0)",
-            6,
+            12,
             y,
             steps=red_if_any,
         ),
         stat(
             "Attached ports",
             f"sum(percepxion_port_attached{SEL}) or vector(0)",
-            9,
+            18,
             y,
             description="Ports with a device attached (any state but Disconnected)",
         ),
         stat(
             "Cable drift",
             f"count(lantronix_cable_drift{SEL}) or vector(0)",
-            12,
-            y,
+            0,
+            y + 4,
             steps=orange_if_any,
             description="Ports where the recorded console cable and the SLC's report disagree",
         ),
         stat(
             "Out of step",
             f"count(lantronix_percepxion_drift{SEL}) or vector(0)",
-            15,
-            y,
+            6,
+            y + 4,
             steps=orange_if_any,
             description="Percepxion drift: ports where Percepxion and the SLC itself disagree "
             "(direct SLC check)",
@@ -187,8 +187,8 @@ def build():
         stat(
             "Data age",
             "time() - max(percepxion_exporter_last_success_timestamp_seconds)",
-            18,
-            y,
+            12,
+            y + 4,
             unit="s",
             steps=[
                 {"color": "green", "value": None},
@@ -200,13 +200,13 @@ def build():
         stat(
             "Metrics fresh",
             "min(percepxion_exporter_up)",
-            21,
-            y,
+            18,
+            y + 4,
             mappings=YES_NO,
             steps=[{"color": "red", "value": None}, {"color": "green", "value": 1}],
         ),
     ]
-    y += 4
+    y += 8
 
     panels.append(row("Console servers", y))
     y += 1

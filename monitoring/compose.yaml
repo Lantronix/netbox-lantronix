@@ -1,0 +1,99 @@
+# Prometheus and Grafana for the netbox-lantronix metrics.
+#
+#   cp env.example .env     # then set NETBOX_HOST
+#   mkdir -m 700 secrets
+#   printf '%s' '<NetBox API token>' > secrets/netbox_token
+#   printf '%s' '<Grafana admin password>' > secrets/grafana_admin_password
+#   chmod 644 secrets/*     # the containers' own users read them; the directory keeps others out
+#   docker compose up -d
+#
+# Grafana: http://127.0.0.1:3000, dashboard Lantronix > Lantronix console servers.
+# Needs Docker Compose 2.23.1 or later (inline configs).
+name: lantronix-monitoring
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-30d}
+    configs:
+      - source: prometheus
+        target: /etc/prometheus/prometheus.yml
+    secrets:
+      - source: netbox_token
+        target: netbox_token
+    volumes:
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "${PROMETHEUS_BIND:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090"
+    # Not read_only: Compose can't place the inline config in a read-only container. It runs
+    # as the image's unprivileged user with no capabilities.
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/lantronix/lantronix-console-servers.json
+    secrets:
+      - source: grafana_admin_password
+        target: grafana_admin_password
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards/lantronix:ro
+      - grafana-data:/var/lib/grafana
+    tmpfs: [/tmp]
+    ports:
+      - "${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3000}:3000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on: [prometheus]
+    restart: unless-stopped
+
+configs:
+  prometheus:
+    content: |
+      global:
+        scrape_interval: 60s
+        evaluation_interval: 60s
+      rule_files: [/etc/prometheus/alerts.yml]
+      scrape_configs:
+        - job_name: lantronix-netbox
+          metrics_path: /api/plugins/lantronix/metrics/
+          scheme: ${NETBOX_SCHEME:-https}
+          authorization:
+            type: ${NETBOX_TOKEN_TYPE:-Bearer}
+            credentials_file: /run/secrets/netbox_token
+          tls_config:
+            insecure_skip_verify: ${NETBOX_TLS_SKIP_VERIFY:-false}
+          static_configs:
+            - targets: ["${NETBOX_HOST:?set NETBOX_HOST in .env}"]
+      # For notifications, add your Alertmanager:
+      # alerting:
+      #   alertmanagers:
+      #     - static_configs:
+      #         - targets: ["alertmanager.example.com:9093"]
+
+secrets:
+  netbox_token:
+    file: ./secrets/netbox_token
+  grafana_admin_password:
+    file: ./secrets/grafana_admin_password
+
+volumes:
+  prometheus-data:
+  grafana-data:

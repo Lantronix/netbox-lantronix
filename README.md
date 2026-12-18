@@ -310,6 +310,40 @@ The names and labels are a stable contract, so dashboards and alert rules built 
 
 Set `firmware_targets` in the plugin configuration to report firmware drift: `{"SLC9016": "9.8.0.0R19", "SLC": "9.8.0.0R19"}`, keyed by model or product family.
 
+### Monitoring package
+
+The [`monitoring/`](monitoring/) folder runs Prometheus and Grafana, pinned official images, already set up for these metrics: a dashboard, alert rules and the scrape configuration. It needs a Linux host with Docker and Docker Compose 2.23.1 or later that can reach NetBox, and an API token whose user may view Percepxion sources (read-only is enough). Turn the change watch on for your sources first; it's what the metrics come from.
+
+```sh
+cd monitoring
+cp env.example .env                  # set NETBOX_HOST, and NETBOX_TOKEN_TYPE to Token for a v1 token
+mkdir -m 700 secrets
+printf '%s' '<NetBox API token>' > secrets/netbox_token
+printf '%s' '<a Grafana admin password>' > secrets/grafana_admin_password
+chmod 644 secrets/*
+docker compose up -d
+```
+
+Open Grafana at `http://127.0.0.1:3000` and sign in as `admin`; the **Lantronix console servers** dashboard is the home page. Your console servers show within two minutes of the first scrape. The dashboard has fleet counts, a table of console servers (connection, firmware and whether it's on target, temperature, power supplies, last contact, direct check), ports needing attention, attached devices, open cable drift and Percepxion drift, direct checks, and trends.
+
+| Alert | Fires when |
+|---|---|
+| `OOBConsoleServerOffline` (critical) | A console server isn't Connected to Percepxion for 5 minutes |
+| `OOBManagedDeviceLost` | A port that was Managed in the last 30 minutes no longer is |
+| `OOBPortNeedsAttention` | A port stays in Error or Quarantine for 10 minutes |
+| `OOBPowerSupplyFault` | A power supply doesn't report Ok for 10 minutes |
+| `OOBCableDrift` | Cable drift stays open for 10 minutes |
+| `OOBPercepxionDrift` | Percepxion drift opens |
+| `OOBSlcCheckFailing` | A direct SLC check hasn't read its SLC for an hour |
+| `OOBPercepxionLoginFailing` | The plugin's Percepxion login was refused in the last 30 minutes |
+| `OOBMetricsStale` | The change watch's data is out of date for 10 minutes |
+| `OOBMetricsScrapeFailing` | Prometheus can't read the metrics URL for 5 minutes |
+| `OOBFirmwareOffTarget` (info) | A console server isn't on its `firmware_targets` version for an hour |
+
+Each alert carries `severity` and an `oob_alert` key for routing. Prometheus evaluates them and shows them under **Alerts**; to send them anywhere, uncomment the `alerting` block in `compose.yaml` and point it at your Alertmanager. If you already run Prometheus and Grafana, take `prometheus/alerts.yml` and `grafana/dashboards/lantronix-console-servers.json` and the scrape job from `compose.yaml`; the dashboard expects a Prometheus data source with uid `lantronix-prometheus`.
+
+Both web UIs listen on 127.0.0.1 only until you change `GRAFANA_BIND` or `PROMETHEUS_BIND`. The token and password are read from files in `secrets/`, never from `.env` or the container settings. Grafana runs read-only with sign-up, anonymous access, usage reporting and update checks off; both containers drop every capability.
+
 ## Permissions
 
 | Permission | Allows |

@@ -1,0 +1,2 @@
+# No plugins are provisioned. The file keeps Grafana from logging a missing folder.
+apiVersion: 1

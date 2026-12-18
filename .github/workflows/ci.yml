@@ -35,6 +35,27 @@ jobs:
       - name: Release script tests
         run: node --test scripts/release-pr.test.mjs
 
+  monitoring:
+    name: Monitoring package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Alert rules check and tests
+        run: |
+          for cmd in "check rules alerts.yml" "test rules alerts.test.yml"; do
+            docker run --rm -v "$PWD/monitoring/prometheus:/w:ro" -w /w --entrypoint promtool \
+              prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06 $cmd
+          done
+      - name: Dashboard matches its generator
+        run: |
+          python3 monitoring/grafana/build_dashboard.py
+          git diff --exit-code monitoring/grafana/dashboards
+      - name: Compose file
+        working-directory: monitoring
+        run: |
+          cp env.example .env
+          docker compose config --quiet
+
   netbox:
     name: NetBox ${{ matrix.netbox }}
     runs-on: ubuntu-24.04

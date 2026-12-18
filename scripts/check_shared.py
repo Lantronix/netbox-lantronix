@@ -58,7 +58,18 @@ SHARED = (
     "tests/fixtures/webhooks/vectors.json",
 )
 # Relative to the repository root.
-SHARED_AT_ROOT = ("scripts/check_shared.py",)
+SHARED_AT_ROOT = (
+    "scripts/check_shared.py",
+    "monitoring/.gitignore",
+    "monitoring/prometheus/alerts.yml",
+    "monitoring/prometheus/alerts.test.yml",
+    "monitoring/grafana/build_dashboard.py",
+    "monitoring/grafana/dashboards/lantronix-console-servers.json",
+    "monitoring/grafana/provisioning/alerting/none.yml",
+    "monitoring/grafana/provisioning/dashboards/lantronix.yml",
+    "monitoring/grafana/provisioning/datasources/prometheus.yml",
+    "monitoring/grafana/provisioning/plugins/none.yml",
+)
 
 # The longer name first: it contains the shorter one.
 _NAMES = re.compile(

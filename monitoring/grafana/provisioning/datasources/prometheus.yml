@@ -1,0 +1,12 @@
+# Grafana data source for the Prometheus in compose.yaml. The dashboard refers to its uid.
+apiVersion: 1
+datasources:
+  - name: Lantronix Prometheus
+    uid: lantronix-prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 60s

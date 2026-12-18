@@ -150,13 +150,21 @@ class PercepxionSource(JobsMixin, NetBoxModel):
             apply_schedule_for(self, user)
 
     @property
-    def endpoint_config(self):
-        return (get_plugin_config("netbox_lantronix", "endpoints") or {}).get(self.endpoint)
-
-    @property
     def events_enabled(self) -> bool:
         """True when the endpoint has webhook secrets, so the events URL accepts deliveries."""
-        return bool(webhook_secrets(self.endpoint_config))
+        return bool(webhook_secrets(endpoint_settings(self)))
+
+
+def endpoint_settings(source):
+    """The source's endpoint settings from plugin configuration, credentials included, or None.
+
+    A function, not a model attribute: NetBox renders export templates, config templates,
+    custom links and webhooks against model objects, and anything reachable from a source
+    (or a device's percepxion_link) is readable from those templates. Keep it that way.
+    """
+    if source is None:
+        return None
+    return (get_plugin_config("netbox_lantronix", "endpoints") or {}).get(source.endpoint)
 
 
 class DeviceLink(NetBoxModel):

@@ -12,6 +12,7 @@ router.register("rules", views.ModelRuleViewSet)
 router.register("overrides", views.DeviceTypeOverrideViewSet)
 
 urlpatterns = [
+    path("metrics/", views.MetricsView.as_view(), name="metrics"),
     path(
         "sources/<int:pk>/events/",
         views.SourceEventsView.as_view(),

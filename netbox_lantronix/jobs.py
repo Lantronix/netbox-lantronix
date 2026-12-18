@@ -18,6 +18,7 @@ from netbox.jobs import JobRunner
 from netbox.plugins import get_plugin_config
 
 from .endpoint_checks import organization_allowed
+from .percepxion import metrics
 from .percepxion.client import AuthError, PartialData, PercepxionClient, PercepxionUnavailable
 from .percepxion.resolver import parse_sysconfig, sku_from_sysconfig
 from .percepxion.sync_requests import SyncRequests
@@ -29,6 +30,12 @@ BACKOFF_MIN = 30
 FOCUS_DELAY = 5  # seconds: requests arriving together join one focused sync
 REQUEUE_DELAY = 15  # seconds: a focused sync that found another sync running tries again
 WATCH_CACHE_TTL = 24 * 60 * 60
+METRICS_CACHE_TTL = 7 * 24 * 60 * 60
+
+
+def metrics_key(source_pk) -> str:
+    return f"netbox_lantronix:metrics:{source_pk}"
+
 
 # The JobRunner logger writes only to the job's own log. This one has no handler of its own, so
 # with NetBox's default logging its warnings reach the worker's stderr (`docker logs`); a
@@ -396,19 +403,41 @@ class WatchJob(JobRunner):
             return
         org = source.organization_id
         client = _client(cfg)
+        started = timezone.now()
+        stage = "login"
         try:
             client.login()
             # One port search covers every linked console server: a few requests per watch,
-            # not one per server.
-            states = from_port_search(client.iter_ports(), linked, org)
-            current = {device_id: fingerprint(ports) for device_id, ports in states.items()}
+            # not one per server. One device search adds their health, for the metrics.
+            stage = "port_search"
+            ports = list(client.iter_ports())
+            stage = "device_search"
+            devices = list(client.iter_devices())
+            states = from_port_search(ports, linked, org)
+            current = {device_id: fingerprint(st) for device_id, st in states.items()}
         except AuthError:
+            _metrics_error(source, "login")
             _start_backoff(source, cfg)
             raise JobFailed("Percepxion rejected the login for this endpoint") from None
         except (PercepxionUnavailable, PartialData) as exc:
+            _metrics_error(source, stage)
             raise JobFailed(f"Percepxion read failed: {exc}") from None
         finally:
             client.logout()
+        now = timezone.now()
+        cache.set(
+            metrics_key(source.pk),
+            metrics.snapshot(
+                devices,
+                ports,
+                linked,
+                org,
+                now.timestamp(),
+                (now - started).total_seconds(),
+                previous=cache.get(metrics_key(source.pk)),
+            ),
+            METRICS_CACHE_TTL,
+        )
         # Port-search fingerprints (watch2) differ from the telemetry ones before them; a new
         # key makes the first run after an upgrade a baseline, not a sync of every server.
         key = f"netbox_lantronix:watch2:{source.pk}"
@@ -423,6 +452,11 @@ class WatchJob(JobRunner):
                 f"Ports changed on {len(moved)} console server(s); focused sync requested"
             )
         self.job.data = {"watched": len(current), "changed": len(moved), "unread": unread}
+
+
+def _metrics_error(source, stage) -> None:
+    key = metrics_key(source.pk)
+    cache.set(key, metrics.with_error(cache.get(key), stage), METRICS_CACHE_TTL)
 
 
 def waiting_watch(source, exclude_pk=None):

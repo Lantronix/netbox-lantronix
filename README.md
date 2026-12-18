@@ -134,6 +134,8 @@ PLUGINS_CONFIG = {
                 # "webhook_secrets": [os.environ["PERCEPXION_WEBHOOK_SECRET"]],  # turns on the events URL
             },
         },
+        # Optional, for metrics: target firmware by model or product family.
+        # "firmware_targets": {"SLC": "9.8.0.0R19"},
     },
 }
 ```
@@ -218,9 +220,46 @@ POST /api/plugins/lantronix/sources/<id>/events/
 
 It takes signed Percepxion events (webhook-payload v1: HMAC-SHA256 over `<timestamp>.<body>`, headers `X-Percepxion-Timestamp` and `X-Percepxion-Signature: v1=<hex>`) and needs no NetBox token; the signature is the authentication. A port attach, port state or device status event for the source's organization requests a focused sync of that console server and answers 202. Other event types and repeated event IDs answer 204. A bad signature or a timestamp more than 5 minutes off answers 401, a malformed body or another organization's event 400, and a source without secrets 404. Nothing from the event body is logged or stored beyond the device ID. NetBox has to be reachable from whatever sends the events.
 
-**Change watch.** Set **Change watch interval** on a source (1 to 60 minutes, 0 is off) to check every linked console server's port state on that interval and request a focused sync for the ones whose ports changed since the last check. It needs no inbound connection, so it works where nothing can reach NetBox, at the cost of one port-state read per linked unit per check. With events flowing, leave it off or set it long.
+**Change watch.** Set **Change watch interval** on a source (1 to 60 minutes, 0 is off) to check every linked console server's port state on that interval and request a focused sync for the ones whose ports changed since the last check. It needs no inbound connection, so it works where nothing can reach NetBox, with one Percepxion port search and one device search per check, a few requests for any fleet size. It also feeds the [metrics](#metrics). With events flowing, leave it off or set it long.
 
 **Sync API.** `POST /api/plugins/lantronix/sources/<id>/sync/` with `{"device_ids": ["<Percepxion device ID>", ...]}` (1 to 500) requests a focused sync and answers 202, even while another sync runs. Without a body it queues a full sync as **Sync now** does: 202 with the job, or 409 when a run is already queued or running. Both need an API token whose user has the sync permission.
+
+## Metrics
+
+`GET /api/plugins/lantronix/metrics/` serves Prometheus metrics for your console servers, built from what each source's change watch last read. A scrape never calls Percepxion. It needs a NetBox API token whose user may view Percepxion sources; a scrape without one is refused, and a token reports only the sources and cable drift its user may view. Sources with the change watch off have nothing to report.
+
+```yaml
+scrape_configs:
+  - job_name: netbox-lantronix
+    metrics_path: /api/plugins/lantronix/metrics/
+    scheme: https
+    authorization:
+      type: Token
+      credentials_file: /etc/prometheus/netbox-token  # a read-only token
+    static_configs:
+      - targets: ["netbox.example.com"]
+```
+
+Each change watch run adds one Percepxion device search to its port search, for the health values. `percepxion_exporter_up` turns 0 once a source's last read is older than three of its watch intervals, or a source has never been read.
+
+| Metric | Labels | Value |
+|---|---|---|
+| `percepxion_exporter_up` | | 1 while the change watch has read Percepxion recently |
+| `percepxion_exporter_last_success_timestamp_seconds` | | Time of the last successful read |
+| `percepxion_exporter_errors_total` | `stage` | Failed reads: `login`, `port_search`, `device_search` |
+| `percepxion_device_info` | `device_id`, `device`, `model`, `product_family`, `dev_type`, `serial` | 1 per console server |
+| `percepxion_device_up` | `device_id`, `device` | 1 when Percepxion reports it Connected |
+| `percepxion_device_status` | `device_id`, `device`, `status` | 1 for the current Percepxion status |
+| `percepxion_device_firmware_info`, `percepxion_device_firmware_on_target` | `model`, `version`, and `target` | Running firmware; on target when `firmware_targets` names one for the model or product family |
+| `percepxion_device_last_contact_timestamp_seconds`, `percepxion_device_temperature_celsius`, `percepxion_device_power_supply_ok` | `supply` for the last | Health from Percepxion's device record |
+| `percepxion_port_state` | `device_id`, `device`, `port`, `state` | 1 for the port's discovery state, 0 for the others |
+| `percepxion_port_attached` | `device_id`, `device`, `port` | 1 unless the port is Disconnected |
+| `percepxion_managed_device_info` | plus `hostname`, `make`, `os`, `os_version`, `model` | 1 per attached device |
+| `lantronix_cable_drift` | `device_id`, `device`, `port`, `kind` | 1 per open cable drift |
+
+The names and labels are a stable contract, so dashboards and alert rules built on them keep working across releases. Port sessions and managed-device uptime, CPU, memory and onboarded time need per-unit telemetry reads, which the watch doesn't make, so they aren't served.
+
+Set `firmware_targets` in the plugin configuration to report firmware drift: `{"SLC9016": "9.8.0.0R19", "SLC": "9.8.0.0R19"}`, keyed by model or product family.
 
 ## Permissions
 

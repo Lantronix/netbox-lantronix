@@ -15,6 +15,7 @@ class NetBoxLantronixConfig(PluginConfig):
     default_settings = {
         "sync_user": None,
         "endpoints": {},
+        "firmware_targets": {},
     }
 
     def ready(self):

@@ -1,22 +1,29 @@
 import logging
+import re
 
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from netbox.api.viewsets import NetBoxModelViewSet
+from netbox.plugins import get_plugin_config
 from rest_framework import permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .. import filtersets
+from .. import __version__, filtersets
 from ..endpoint_checks import webhook_secrets
-from ..jobs import SyncJob, request_sync, sync_is_active, sync_requests
+from ..jobs import SyncJob, metrics_key, request_sync, sync_is_active, sync_requests
 from ..models import (
+    CableDrift,
     DeviceLink,
     DeviceTypeOverride,
+    LinkStatusChoices,
     ModelRule,
     PercepxionSource,
     endpoint_settings,
 )
+from ..percepxion import metrics
 from ..percepxion.events import MAX_BODY, EventRejected, parse, verify
 from ..sanitize import safe_id
 from ..views import SYNC_PERM, links_for
@@ -162,3 +169,72 @@ class DeviceTypeOverrideViewSet(NetBoxModelViewSet):
     queryset = DeviceTypeOverride.objects.all()
     serializer_class = serializers.DeviceTypeOverrideSerializer
     filterset_class = filtersets.DeviceTypeOverrideFilterSet
+
+
+_PORT_NUMBER = re.compile(r"^Port-0*(\d{1,3})$")
+
+
+class MetricsView(APIView):
+    """Prometheus metrics from what each source's change watch last stored. A scrape never
+    calls Percepxion.
+
+    Needs a NetBox token (or session) whose user may view Percepxion sources; only the sources
+    and cable drift that user may view are reported. Sources with the change watch off have
+    nothing to report and are left out."""
+
+    permission_classes = (permissions.IsAuthenticated,)
+
+    def get(self, request):
+        from django.core.cache import cache
+
+        if not request.user.has_perm("netbox_lantronix.view_percepxionsource"):
+            return Response(
+                {"detail": "Needs permission to view Percepxion sources."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        sources = list(
+            PercepxionSource.objects.restrict(request.user, "view").filter(
+                enabled=True, watch_interval__gt=0
+            )
+        )
+        snaps = cache.get_many([metrics_key(s.pk) for s in sources])
+        stored = [(snaps.get(metrics_key(s.pk)), 3 * 60 * s.watch_interval) for s in sources]
+        names = {}
+        for snap, _ in stored:
+            for device_id, d in ((snap or {}).get("devices") or {}).items():
+                names.setdefault(device_id, d.get("name") or device_id)
+        fams = metrics.families(
+            stored,
+            self._drift(request.user, sources, names),
+            now=timezone.now().timestamp(),
+            version=__version__,
+            firmware_targets=get_plugin_config("netbox_lantronix", "firmware_targets") or {},
+        )
+        return HttpResponse(metrics.render(fams), content_type=metrics.CONTENT_TYPE)
+
+    @staticmethod
+    def _drift(user, sources, names):
+        records = (
+            CableDrift.objects.restrict(user, "view")
+            .filter(source__in=sources, closed__isnull=True)
+            .select_related("port", "port__device")
+        )
+        device_pks = {r.port.device_id for r in records}
+        pxids = dict(
+            DeviceLink.objects.filter(
+                device_id__in=device_pks, status=LinkStatusChoices.ACTIVE
+            ).values_list("device_id", "percepxion_device_id")
+        )
+        out = []
+        for r in records:
+            match = _PORT_NUMBER.match(r.port.name)
+            device_id = pxids.get(r.port.device_id, "")
+            out.append(
+                metrics.Drift(
+                    device_id,
+                    names.get(device_id) or r.port.device.name or "",
+                    match.group(1) if match else r.port.name,
+                    r.kind,
+                )
+            )
+        return out

@@ -22,7 +22,7 @@ from .endpoint_checks import organization_allowed
 from .percepxion import chat, metrics
 from .percepxion.chat import port_events
 from .percepxion.client import AuthError, PartialData, PercepxionClient, PercepxionUnavailable
-from .percepxion.resolver import parse_sysconfig, sku_from_sysconfig
+from .percepxion.identify import SysconfigReader
 from .percepxion.sync_requests import SyncRequests
 from .percepxion.telemetry import merge_state
 from .percepxion.watch import changed, fingerprint, from_port_search
@@ -257,14 +257,19 @@ class SyncJob(JobRunner):
                 px_ports = [p for p in px_ports if p.device_id in focus]
             px_ports = self._with_port_states(client, source, px_devices, px_ports)
             nb_devices, nb_ports = build_snapshot(source, px_devices)
-            plan = make_plan(
-                build_context(source),
-                px_devices,
-                px_ports,
-                nb_devices,
-                nb_ports,
-                self._sysconfig_reader(client, source.organization_id),
+            # Focused syncs stay quick: only a full one waits for units to answer.
+            reader = SysconfigReader(
+                client,
+                source.organization_id,
+                self.logger,
+                ask=focus is None and cfg.get("identify_models", True),
             )
+            args = (build_context(source), px_devices, px_ports, nb_devices, nb_ports, reader)
+            plan = make_plan(*args, reader.hint)
+            unsettled = {f.pxid for f in plan.findings if f.kind == "ambiguous_model"}
+            reader.ask(d for d in px_devices if d.device_id in unsettled)
+            if unsettled:  # with the answers, or with what each unit is waiting for
+                plan = make_plan(*args, reader.hint)
             synced = plan.seen if focus is None else [d for d in plan.seen if d in focus]
             plan.ssh_ports = self._ssh_ports(client, source, cfg, synced)
             # For cables and drift. Only telemetry says whether a port is plugged in; a port
@@ -301,33 +306,6 @@ class SyncJob(JobRunner):
                 "their Open console links keep the last known ports, or the source's base port"
             )
         return ssh_ports
-
-    def _sysconfig_reader(self, client, org):
-        """Return a function giving the device-type slug from a device's stored
-        `show sysconfig` output, or None. The job list is fetched on first use."""
-        jobs = None
-
-        def sysconfig(pxid):
-            nonlocal jobs
-            try:
-                if jobs is None:
-                    # A project_admin session gets HTTP 400 on job and telemetry searches
-                    # without tenant_id; tenant_user sessions accept it too.
-                    jobs = client.latest_sysconfig_jobs(org)
-                job = jobs.get(pxid)
-                if not job:
-                    return None
-                text = client.cli_output(job[0], pxid, org)
-            except (PercepxionUnavailable, PartialData) as exc:
-                # One unreadable result must not stop the sync: the planner falls back to
-                # the model rules. A failed job search isn't retried for every device.
-                if jobs is None:
-                    jobs = {}
-                self.logger.warning(f"Stored show sysconfig output unavailable: {exc}")
-                return None
-            return sku_from_sysconfig(parse_sysconfig(text))
-
-        return sysconfig
 
 
 class _Busy(Exception):

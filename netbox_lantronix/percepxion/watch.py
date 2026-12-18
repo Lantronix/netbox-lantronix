@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Collection, Iterable
 
-from .records import PxPort
+from .records import PxPort, steady_state
 from .telemetry import PxPortState
 
 FIELDS = ("state", "attached", "make", "os", "os_version", "model", "serial", "hostname")
@@ -47,7 +47,7 @@ def from_port_search(
             f = p.facts
             state = PxPortState(
                 number=p.number,
-                state=p.state,
+                state=steady_state(p.state),
                 attached=True,
                 make=f.get("make", ""),
                 os=f.get("os", ""),

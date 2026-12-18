@@ -65,7 +65,7 @@ def test_disconnected_port_is_not_attached_despite_managed_record():
 
 def test_identifying_port_has_state_only():
     s = states()[3]
-    assert (s.state, s.attached, s.model) == ("Identifying", False, "")
+    assert (s.state, s.attached, s.model) == ("Unidentified", False, "")
 
 
 def test_config_text_never_leaves_the_parser():

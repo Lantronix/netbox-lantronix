@@ -1,11 +1,11 @@
 # Shared code: this file is the same in netbox-lantronix and nautobot-app-ssot-lantronix.
 # scripts/check_shared.py fails CI when the copies differ, so change both.
-"""Read-only Percepxion API client. No NetBox, Nautobot or Django imports.
+"""Percepxion API client that changes nothing. No NetBox, Nautobot or Django imports.
 
 Every request goes through ``PercepxionClient._request``, which refuses any (method, path)
-outside ``ALLOWED`` before touching the network. Credentials and session tokens never
-appear in exception messages, logs or ``repr``. HTTPS is required and TLS verification
-is on by default.
+outside ``ALLOWED``, and any job other than `show sysconfig`, before touching the network.
+Credentials and session tokens never appear in exception messages, logs or ``repr``. HTTPS is
+required and TLS verification is on by default.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ USER_AGENT = f"netbox-lantronix/{CLIENT_VERSION}"
 LOGIN_PATH = "/v2/user/login"
 LOGOUT_PATH = "/v1/user/token"
 CONFIG_PATH = "/v1/telemetry/config/edit"
+JOB_CREATE_PATH = "/v1/job/jobgroup/create"
 
 ALLOWED: frozenset[tuple[str, str]] = frozenset(
     {
@@ -40,7 +41,9 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset(
         # Percepxion's name for reading a device's stored configuration. It changes nothing;
         # the call that saves a configuration is a different path and isn't listed.
         ("POST", CONFIG_PATH),
-        # Ends this client's own session; the only call that isn't a read.
+        # Starts a job. ``_request`` refuses any job but SYSCONFIG_JOB.
+        ("POST", JOB_CREATE_PATH),
+        # Ends this client's own session.
         ("DELETE", LOGOUT_PATH),
     }
 )
@@ -54,6 +57,15 @@ MAX_PAGES = 10_000  # guard against a server that never returns a short page
 ITM_DEV_TYPE = "ltrx_itm"
 SYSCONFIG_OPERATION = "show sysconfig"
 COMPLETED = "Completed"
+SYSCONFIG_JOB = {
+    "name": "Lantronix integration: read exact model",
+    "description": "show sysconfig, run to identify the device type",
+    "enable": True,
+    "type": "command",
+    "subtype": "cli",
+    "op_code": "execute",
+    "operation": SYSCONFIG_OPERATION,
+}
 
 
 class PercepxionError(Exception):
@@ -126,6 +138,10 @@ class PercepxionClient:
         method = method.upper()
         if (method, path) not in ALLOWED:
             raise ForbiddenRequest(f"{method} {path} is not on the Percepxion allowlist")
+        if path == JOB_CREATE_PATH:
+            job = {k: v for k, v in body.items() if k not in ("device_id", "tenant_id")}
+            if job != SYSCONFIG_JOB:
+                raise ForbiddenRequest(f"Only {SYSCONFIG_OPERATION} may be run through Percepxion")
         try:
             # Redirects are never followed: requests would send the session token, and on a
             # 307/308 the login body, to whatever host the response names.
@@ -263,11 +279,18 @@ class PercepxionClient:
             body["tenant_id"] = org_id
         return parse_port_ssh(self._request("POST", CONFIG_PATH, body))
 
-    def latest_sysconfig_jobs(self, tenant_id: str | None = None) -> dict[str, tuple[str, str]]:
-        """device_id -> (job_group_id, created_at) for the newest Completed `show sysconfig` job."""
+    def sysconfig_jobs(
+        self, tenant_id: str | None = None
+    ) -> dict[str, list[tuple[str, str, bool]]]:
+        """device_id -> its `show sysconfig` jobs, newest first: (job_group_id, created_at,
+        whether any unit in the job has finished).
+
+        One job can run on many units, and then its status is a tally such as "1 Waiting 2
+        Completed". That doesn't say which units finished, so ask ``cli_output`` per unit.
+        """
         self._ensure_login()
         path = "/v1/job/jobgroup/search"
-        latest: dict[str, tuple[str, str]] = {}
+        found: dict[str, list[tuple[str, str, bool]]] = {}
         offset = 0
         for page_index in range(MAX_PAGES):
             body: dict[str, Any] = {
@@ -285,29 +308,60 @@ class PercepxionClient:
             if not isinstance(jobs, list):
                 raise PercepxionUnavailable(f"POST {path} returned unexpected JSON")
             for job in jobs:
-                if not isinstance(job, dict):
-                    continue
-                if job.get("operation") != SYSCONFIG_OPERATION or job.get("status") != COMPLETED:
+                if not isinstance(job, dict) or job.get("operation") != SYSCONFIG_OPERATION:
                     continue
                 job_id = job.get("id")
                 created = str(job.get("created_at") or "")
-                # device_id is a list: one CLI job can run on many devices.
+                done = COMPLETED in str(job.get("status") or "")
                 device_ids = job.get("device_id") or []
                 if isinstance(device_ids, str):
                     device_ids = [device_ids]
                 if not job_id or not isinstance(device_ids, list):
                     continue
                 for device_id in device_ids:
-                    if not device_id:
-                        continue
-                    current = latest.get(str(device_id))
-                    if current is None or _ts(created) > _ts(current[1]):
-                        latest[str(device_id)] = (str(job_id), created)
+                    if device_id:
+                        found.setdefault(str(device_id), []).append((str(job_id), created, done))
             offset += len(jobs)
             total = data.get("total_result")
             if len(jobs) < PAGE_SIZE or (isinstance(total, int) and offset >= total):
                 break
-        return latest
+        for entries in found.values():
+            entries.sort(key=lambda e: _ts(e[1]), reverse=True)
+        return found
+
+    def request_sysconfig(self, device_ids: list[str], tenant_id: str | None = None) -> str:
+        """Have Percepxion run `show sysconfig` on these units; returns the job group ID.
+
+        The one command this client can start. It's read-only on the unit, and ``_request``
+        refuses a job with any other content."""
+        self._ensure_login()
+        body = {**SYSCONFIG_JOB, "device_id": list(device_ids)}
+        if tenant_id:
+            body["tenant_id"] = tenant_id
+        data = self._request("POST", JOB_CREATE_PATH, body)
+        jobs = data.get("job")
+        first = jobs[0] if isinstance(jobs, list) and jobs else None
+        job_id = first.get("job_group_id") if isinstance(first, dict) else None
+        if not job_id:
+            raise PercepxionUnavailable(f"POST {JOB_CREATE_PATH} returned no job")
+        return str(job_id)
+
+    def cli_output_count(
+        self, job_group_id: str, device_ids: list[str], tenant_id: str | None = None
+    ) -> int:
+        """How many of these units have returned output for one CLI job."""
+        self._ensure_login()
+        body: dict[str, Any] = {
+            "type": "clicmd",
+            "job_group_id": [job_group_id],
+            "device_id": list(device_ids),
+            "offset": 0,
+            "limit": 1,
+        }
+        if tenant_id:
+            body["tenant_id"] = tenant_id
+        total = self._request("POST", "/v1/telemetry/result/search", body).get("total_results")
+        return total if isinstance(total, int) and not isinstance(total, bool) else 0
 
     def cli_output(
         self, job_group_id: str, device_id: str, tenant_id: str | None = None

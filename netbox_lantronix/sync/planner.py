@@ -184,7 +184,9 @@ def plan(
     nb_devices: Iterable[NbDevice],
     nb_ports: Iterable[NbPort],
     sysconfig: Callable[[str], str | None] = lambda pxid: None,
+    hint: Callable[[PxDevice], str] = lambda dev: "Add a model rule.",
 ) -> Plan:
+    """``hint`` says what would settle a device whose model is ambiguous."""
     result = Plan()
     by_link, by_serial, by_name = _index(ctx, nb_devices)
     accepted = _screen(ctx, px_devices, result)
@@ -207,7 +209,7 @@ def plan(
         if target is not None:
             _plan_update(target, link_action, dev, name, by_name, result)
             matched[dev.device_id] = target.pk
-        elif link_action == "create" and _plan_create(dev, name, ctx, sysconfig, result):
+        elif link_action == "create" and _plan_create(dev, name, ctx, sysconfig, hint, result):
             created.add(dev.device_id)
 
     # Devices this source linked before that Percepxion no longer returns.
@@ -286,15 +288,15 @@ def _screen(
     return accepted
 
 
-def _plan_create(dev: PxDevice, name: str, ctx: SourceContext, sysconfig, result: Plan) -> bool:
+def _plan_create(
+    dev: PxDevice, name: str, ctx: SourceContext, sysconfig, hint, result: Plan
+) -> bool:
     """Plan a new NetBox device, or record why it can't be created. True if planned."""
     slug, source, candidates = resolve_type(dev, ctx, sysconfig)
     if slug is None:
         kind = "ambiguous_model" if candidates else "no_device_type"
         detail = (
-            "Candidates: "
-            + ", ".join(candidates)
-            + ". Run show sysconfig on the device from Percepxion, or add a model rule."
+            f"{hint(dev)} Candidates: {', '.join(candidates)}."
             if candidates
             else f"Model {clean_text(dev.model, 32)} has no device type"
         )

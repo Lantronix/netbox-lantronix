@@ -241,6 +241,7 @@ def test_parse_ports_rejects_other_shapes():
     with pytest.raises(SlcError):
         parse_ports({"message": "nope"})
     assert parse_ports([{"id": 2, "discovery_state": "Unidentified"}])[2].state == "Unidentified"
+    assert parse_ports([{"id": 2, "discovery_state": "Identifying"}])[2].state == "Unidentified"
 
 
 def px(state, hostname=""):

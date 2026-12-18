@@ -33,6 +33,7 @@ LOGIN = ("POST", "/v2/user/login")
 DEVICES = ("POST", "/v3/device/search")
 PORTS = ("POST", "/v3/port/search")
 JOBS = ("POST", "/v1/job/jobgroup/search")
+JOB_CREATE = ("POST", "/v1/job/jobgroup/create")
 RESULTS = ("POST", "/v1/telemetry/result/search")
 CONFIG = ("POST", "/v1/telemetry/config/edit")
 
@@ -159,18 +160,20 @@ def assert_no_secrets(text: str):
 
 
 def test_allowed_is_exactly_the_contract_pairs():
-    # Seven reads (login is a POST) and the call that ends the client's own session.
+    # Seven reads (login is a POST), the job call that `_request` limits to show sysconfig, and
+    # the call that ends the client's own session.
     assert set(ALLOWED) == {
         ("POST", "/v2/user/login"),
         ("POST", "/v3/device/search"),
         ("POST", "/v3/port/search"),
         ("POST", "/v1/job/jobgroup/search"),
+        ("POST", "/v1/job/jobgroup/create"),
         ("POST", "/v1/telemetry/result/search"),
         ("POST", "/v1/telemetry/stat/view"),
         ("POST", "/v1/telemetry/config/edit"),
         ("DELETE", "/v1/user/token"),
     }
-    assert len(ALLOWED) == 8
+    assert len(ALLOWED) == 9
 
 
 @pytest.mark.parametrize(
@@ -431,7 +434,7 @@ def job(job_id, device_id, created_at, operation="show sysconfig", status="Compl
     }
 
 
-def test_latest_sysconfig_jobs_newest_completed_per_device_across_pages(server):
+def test_sysconfig_jobs_newest_first_per_device_across_pages(server):
     filler = [
         job(f"jg-f{i:03d}", f"dev-f{i:03d}", "2026-01-01T00:00:00Z", operation="show ports")
         for i in range(PAGE_SIZE - 3)
@@ -453,10 +456,17 @@ def test_latest_sysconfig_jobs_newest_completed_per_device_across_pages(server):
         FakeResponse(200, {"total_result": 53, "jobgroup": page1}),
         FakeResponse(200, {"total_result": 53, "jobgroup": page2}),
     )
-    result = make_client().latest_sysconfig_jobs()
+    result = make_client().sysconfig_jobs()
     assert result == {
-        "dev-0001": ("jg-0004", "2026-10-03T10:00:00Z"),
-        "dev-0002": ("jg-0002", "2026-10-02T10:00:00Z"),
+        "dev-0001": [
+            ("jg-0003", "2026-10-05T10:00:00Z", False),
+            ("jg-0004", "2026-10-03T10:00:00Z", True),
+            ("jg-0001", "2026-10-01T10:00:00Z", True),
+        ],
+        "dev-0002": [
+            ("jg-0002", "2026-10-02T10:00:00Z", True),
+            ("jg-0005", "2026-09-30T10:00:00Z", True),
+        ],
     }
     bodies = server.bodies("/v1/job/jobgroup/search")
     assert [b["offset"] for b in bodies] == [0, PAGE_SIZE]
@@ -467,34 +477,104 @@ def test_latest_sysconfig_jobs_newest_completed_per_device_across_pages(server):
     assert "tenant_id" not in bodies[0]
 
 
-def test_latest_sysconfig_jobs_multi_device_job(server):
+def test_sysconfig_jobs_multi_device_job(server):
     server.add(*LOGIN, ok_login())
     jobs = [job("jg-0001", ["dev-0001", "dev-0002"], "2026-10-01T10:00:00Z")]
     server.add(*JOBS, FakeResponse(200, {"total_result": 1, "jobgroup": jobs}))
-    result = make_client().latest_sysconfig_jobs()
+    result = make_client().sysconfig_jobs()
     assert result == {
-        "dev-0001": ("jg-0001", "2026-10-01T10:00:00Z"),
-        "dev-0002": ("jg-0001", "2026-10-01T10:00:00Z"),
+        "dev-0001": [("jg-0001", "2026-10-01T10:00:00Z", True)],
+        "dev-0002": [("jg-0001", "2026-10-01T10:00:00Z", True)],
     }
 
 
-def test_latest_sysconfig_jobs_stops_at_total_and_passes_tenant(server):
+@pytest.mark.parametrize(
+    "status,done",
+    [("1 Waiting 2 Completed", True), ("3 Waiting", False), ("Processing", False), (None, False)],
+)
+def test_sysconfig_jobs_reads_the_tally_of_a_multi_device_job(server, status, done):
+    server.add(*LOGIN, ok_login())
+    jobs = [job("jg-0001", ["dev-0001", "dev-0002"], "2026-10-01T10:00:00Z", status=status)]
+    server.add(*JOBS, FakeResponse(200, {"total_result": 1, "jobgroup": jobs}))
+    assert make_client().sysconfig_jobs()["dev-0002"][0][2] is done
+
+
+# -- the one command the client can start ------------------------------------------------------
+
+
+def test_request_sysconfig_sends_exactly_one_kind_of_job(server):
+    server.add(*LOGIN, ok_login())
+    reply = {"message": "CLI - show sysconfig", "job": [{"id": "j1", "job_group_id": "jg-0009"}]}
+    server.add(*JOB_CREATE, FakeResponse(200, reply))
+    assert make_client().request_sysconfig(["dev-0001", "dev-0002"], "org-0001") == "jg-0009"
+    (body,) = server.bodies("/v1/job/jobgroup/create")
+    assert body.pop("name") and body.pop("description")
+    assert body == {
+        "enable": True,
+        "type": "command",
+        "subtype": "cli",
+        "op_code": "execute",
+        "operation": "show sysconfig",
+        "device_id": ["dev-0001", "dev-0002"],
+        "tenant_id": "org-0001",
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"operation": "admin reboot"},
+        {"operation": "show sysconfig; admin reboot"},
+        {"subtype": "config"},
+        {"type": "firmware"},
+        {"op_code": "pull"},
+        {"content_id": "c1"},
+        {"config_tml_id": "t1"},
+    ],
+)
+def test_any_other_job_is_refused_before_io(change):
+    c = make_client()
+    with mock.patch.object(requests.Session, "request") as req:
+        with pytest.raises(ForbiddenRequest):
+            c._request(*JOB_CREATE, {**client_mod.SYSCONFIG_JOB, "device_id": ["d"], **change})
+        req.assert_not_called()
+
+
+@pytest.mark.parametrize("reply", [{}, {"job": []}, {"job": ["x"]}, {"job": [{"id": "j1"}]}])
+def test_request_sysconfig_without_a_job_is_unavailable(server, reply):
+    server.add(*LOGIN, ok_login())
+    server.add(*JOB_CREATE, FakeResponse(200, reply))
+    with pytest.raises(PercepxionUnavailable):
+        make_client().request_sysconfig(["dev-0001"])
+
+
+def test_cli_output_count(server):
+    server.add(*LOGIN, ok_login())
+    server.add(*RESULTS, FakeResponse(200, {"total_results": 2}), FakeResponse(200, {}))
+    c = make_client()
+    assert c.cli_output_count("jg-0001", ["dev-0001", "dev-0002"], "org-0001") == 2
+    assert c.cli_output_count("jg-0001", ["dev-0001"]) == 0
+    first, _ = server.bodies("/v1/telemetry/result/search")
+    assert first["device_id"] == ["dev-0001", "dev-0002"] and first["tenant_id"] == "org-0001"
+
+
+def test_sysconfig_jobs_stops_at_total_and_passes_tenant(server):
     page = [job(f"jg-{i:04d}", f"dev-{i:04d}", "2026-10-01T00:00:00Z") for i in range(PAGE_SIZE)]
     server.add(*LOGIN, ok_login())
     server.add(*JOBS, FakeResponse(200, {"total_result": PAGE_SIZE, "jobgroup": page}))
-    result = make_client().latest_sysconfig_jobs(tenant_id="org-0001")
+    result = make_client().sysconfig_jobs(tenant_id="org-0001")
     assert len(result) == PAGE_SIZE
     bodies = server.bodies("/v1/job/jobgroup/search")
     assert len(bodies) == 1
     assert bodies[0]["tenant_id"] == "org-0001"
 
 
-def test_latest_sysconfig_jobs_later_page_failure_is_partial_data(server):
+def test_sysconfig_jobs_later_page_failure_is_partial_data(server):
     page = [job(f"jg-{i:04d}", f"dev-{i:04d}", "2026-10-01T00:00:00Z") for i in range(PAGE_SIZE)]
     server.add(*LOGIN, ok_login())
     server.add(*JOBS, FakeResponse(200, {"total_result": 120, "jobgroup": page}), FakeResponse(500))
     with pytest.raises(PartialData):
-        make_client().latest_sysconfig_jobs()
+        make_client().sysconfig_jobs()
 
 
 # -- CLI output --------------------------------------------------------------------------------
@@ -582,7 +662,7 @@ def test_no_secrets_in_any_error(server):
     for call in (
         lambda: list(c.iter_devices()),
         lambda: list(c.iter_ports()),
-        c.latest_sysconfig_jobs,
+        c.sysconfig_jobs,
         lambda: c.cli_output("jg-1", "dev-1"),
         lambda: c._request("PUT", "/v2/user/login", {"password": PASSWORD}),
     ):
@@ -610,14 +690,14 @@ def test_redirects_are_refused_not_followed(server, status):
 def test_every_request_disables_redirects(server):
     server.add(*LOGIN, ok_login())
     server.add(*JOBS, FakeResponse(200, {"jobgroup": []}))
-    make_client().latest_sysconfig_jobs()
+    make_client().sysconfig_jobs()
     assert {c["allow_redirects"] for c in server.calls} == {False}
 
 
 def test_expired_session_logs_in_again_once(server):
     server.add(*LOGIN, ok_login(), ok_login())
     server.add(*JOBS, FakeResponse(401, {}), FakeResponse(200, {"jobgroup": []}))
-    assert make_client().latest_sysconfig_jobs() == {}
+    assert make_client().sysconfig_jobs() == {}
     assert [c["path"] for c in server.calls].count("/v2/user/login") == 2
 
 
@@ -625,14 +705,14 @@ def test_second_401_after_relogin_is_unavailable_not_a_login_failure(server):
     server.add(*LOGIN, ok_login(), ok_login())
     server.add(*JOBS, FakeResponse(401, {}), FakeResponse(401, {}))
     with pytest.raises(PercepxionUnavailable, match="not authorized"):
-        make_client().latest_sysconfig_jobs()
+        make_client().sysconfig_jobs()
 
 
 def test_403_on_a_read_is_unavailable_not_a_login_failure(server):
     server.add(*LOGIN, ok_login())
     server.add(*JOBS, FakeResponse(403, {}))
     with pytest.raises(PercepxionUnavailable, match="not authorized"):
-        make_client().latest_sysconfig_jobs()
+        make_client().sysconfig_jobs()
     assert [c["path"] for c in server.calls].count("/v2/user/login") == 1
 
 
@@ -640,7 +720,7 @@ def test_relogin_rejected_is_auth_error(server):
     server.add(*LOGIN, ok_login(), FakeResponse(401, {}))
     server.add(*JOBS, FakeResponse(401, {}))
     with pytest.raises(AuthError):
-        make_client().latest_sysconfig_jobs()
+        make_client().sysconfig_jobs()
 
 
 # -- logout ------------------------------------------------------------------------------------

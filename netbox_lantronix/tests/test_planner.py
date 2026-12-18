@@ -160,10 +160,11 @@ def test_never_changes_type_or_site_fields():
 
 
 def test_ambiguous_model_reported_with_candidates():
-    r = plan(ctx(), [px(model="SLC9016", rj45=16, usb=0)], [], [], [])
+    dev = px(model="SLC9016", rj45=16, usb=0)
+    r = plan(ctx(), [dev], [], [], [], hint=lambda d: f"Wait for {d.device_id}.")
     assert not r.creates and kinds(r) == ["ambiguous_model"]
     assert "lantronix-slc9016-16e" in r.findings[0].detail
-    assert "show sysconfig" in r.findings[0].detail
+    assert r.findings[0].detail.startswith("Wait for dev-0001. Candidates: ")
 
 
 def test_type_precedence_override_sysconfig_rule():

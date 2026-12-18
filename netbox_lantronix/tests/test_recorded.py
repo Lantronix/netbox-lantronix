@@ -65,8 +65,7 @@ def test_recorded_sandbox_responses_parse(recorded, monkeypatch):
     assert cursors[1:] == [p["sort_last"] for p in port_pages[:-1]]
     assert any(p.facts.get("model") for p in ports)
 
-    jobs = c.latest_sysconfig_jobs()
-    assert jobs
-    device_id, (job_id, _) = next(iter(jobs.items()))
+    jobs = {d: [j for j in js if j[2]] for d, js in c.sysconfig_jobs().items()}
+    device_id, (job_id, _, _) = next((d, js[0]) for d, js in jobs.items() if js)
     text = c.cli_output(job_id, device_id)
     assert sku_from_sysconfig(parse_sysconfig(text)) == "lantronix-slc9016-16u-16e"

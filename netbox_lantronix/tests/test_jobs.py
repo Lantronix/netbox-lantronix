@@ -1,6 +1,7 @@
 """SyncJob under the NetBox test runner."""
 
 import uuid
+from dataclasses import replace
 from unittest import mock
 
 from core.choices import JobStatusChoices
@@ -8,6 +9,7 @@ from core.exceptions import JobFailed
 from core.models import Job, ObjectType
 from dcim.models import Device
 from django.test import TestCase
+from django.utils import timezone
 
 from ..jobs import SyncJob, apply_schedule_for, schedule, suspend, sync_is_active
 from ..models import DeviceLink, ModelRule, PercepxionSource, SyncFinding
@@ -36,16 +38,26 @@ class FakeClient:
     def iter_ports(self):
         return iter(self.ports)
 
-    sysconfig_jobs = {}
+    stored_jobs = {}
     tenant_ids = []
 
-    def latest_sysconfig_jobs(self, tenant_id=None):
+    def sysconfig_jobs(self, tenant_id=None):
         FakeClient.tenant_ids.append(("jobs", tenant_id))
-        return FakeClient.sysconfig_jobs
+        return dict(FakeClient.stored_jobs)
 
     def cli_output(self, job_group_id, device_id, tenant_id=None):
         FakeClient.tenant_ids.append(("cli", tenant_id))
-        return None
+        return FakeClient.answer if FakeClient.asked else None
+
+    asked = []
+    answer = None
+
+    def request_sysconfig(self, device_ids, tenant_id=None):
+        FakeClient.asked.append((list(device_ids), tenant_id))
+        return "jg-new"
+
+    def cli_output_count(self, job_group_id, device_ids, tenant_id=None):
+        return len(device_ids) if FakeClient.answer else 0
 
     logouts = 0
 
@@ -109,7 +121,9 @@ class SyncJobTest(TestCase):
             device_type=self.w["dtype"],
         )
         FakeClient.fail_login = False
-        FakeClient.sysconfig_jobs = {}
+        FakeClient.stored_jobs = {}
+        FakeClient.asked = []
+        FakeClient.answer = None
         FakeClient.tenant_ids = []
         FakeClient.port_state_calls = []
         FakeClient.port_ssh_calls = []
@@ -125,7 +139,9 @@ class SyncJobTest(TestCase):
         """One finished sync run."""
         job = make_job(self.source)
         SyncJob(job).run()
-        Job.objects.filter(pk=job.pk).update(status=JobStatusChoices.STATUS_COMPLETED)
+        Job.objects.filter(pk=job.pk).update(
+            status=JobStatusChoices.STATUS_COMPLETED, started=timezone.now(), data=job.data
+        )
 
     def test_port_ssh_settings_are_stored_on_the_link(self):
         self.sync()
@@ -171,9 +187,65 @@ class SyncJobTest(TestCase):
 
     def test_sysconfig_reads_pass_the_organization(self):
         # project_admin sessions get HTTP 400 on these searches without tenant_id.
-        FakeClient.sysconfig_jobs = {"dev-0001": ("jg-0001", "2026-11-10T00:00:00Z")}
+        FakeClient.stored_jobs = {"dev-0001": [("jg-0001", "2026-11-10T00:00:00Z", True)]}
         SyncJob(make_job(self.source)).run()
         self.assertEqual(FakeClient.tenant_ids, [("jobs", ORG), ("cli", ORG)])
+        self.assertEqual(FakeClient.asked, [])  # the model rule settles it
+
+    def test_an_ambiguous_unit_is_asked_for_its_model_and_created_in_the_same_run(self):
+        ModelRule.objects.all().delete()
+        FakeClient.answer = "Model: SLC9032   Power Supply: AC, 2 power supplies\\n"
+        connected = replace(px_device(), status="Connected")
+        with mock.patch.object(FakeClient, "devices", [connected]):
+            self.sync()
+        self.assertEqual(FakeClient.asked, [(["dev-0001"], ORG)])
+        link = DeviceLink.objects.get(percepxion_device_id="dev-0001")
+        self.assertEqual(link.type_source, "sysconfig")
+        self.assertFalse(SyncFinding.objects.filter(kind="ambiguous_model").exists())
+
+    def test_a_disconnected_ambiguous_unit_is_a_finding_that_says_what_happens_next(self):
+        ModelRule.objects.all().delete()
+        with mock.patch.object(
+            FakeClient, "devices", [replace(px_device(), status="Disconnected")]
+        ):
+            self.sync()
+        self.assertEqual(FakeClient.asked, [])
+        detail = SyncFinding.objects.get(kind="ambiguous_model").detail
+        self.assertIn("once it reconnects", detail)
+        self.assertIn("lantronix-slc9032-16e", detail)
+
+    def test_a_settled_finding_leaves_the_findings_list(self):
+        from django.urls import reverse
+        from users.models import User
+
+        ModelRule.objects.all().delete()
+        self.client.force_login(User.objects.create(username="viewer", is_superuser=True))
+        url = reverse("plugins:netbox_lantronix:syncfinding_list")
+        self.sync()
+        self.assertEqual(self.client.get(url).context["table"].paginator.count, 1)
+        first = SyncFinding.objects.get(kind="ambiguous_model")
+        self.sync()  # found again: listed once, not once per run
+        self.assertEqual(self.client.get(url).context["table"].paginator.count, 1)
+        FakeClient.answer = "Model: SLC9032   Power Supply: AC, 2 power supplies\\n"
+        with mock.patch.object(FakeClient, "devices", [replace(px_device(), status="Connected")]):
+            self.sync()
+        self.assertEqual(self.client.get(url).context["table"].paginator.count, 0)
+        earlier = self.client.get(url, {"job": first.job_id})
+        self.assertEqual(earlier.context["table"].paginator.count, 1)
+
+    def test_endpoint_can_turn_model_identification_off(self):
+        ModelRule.objects.all().delete()
+        off = {"percepxion-sandbox": {**ENDPOINTS["percepxion-sandbox"], "identify_models": False}}
+        with (
+            mock.patch(
+                "netbox_lantronix.models.get_plugin_config",
+                lambda p, k: off if k == "endpoints" else None,
+            ),
+            mock.patch.object(FakeClient, "devices", [replace(px_device(), status="Connected")]),
+        ):
+            self.sync()
+        self.assertEqual(FakeClient.asked, [])
+        self.assertTrue(SyncFinding.objects.filter(kind="ambiguous_model").exists())
 
     def test_other_organizations_devices_get_no_telemetry_call_and_no_name_in_findings(self):
         other = PxDevice(
@@ -236,7 +308,7 @@ class SyncJobTest(TestCase):
 
     def test_unreadable_sysconfig_does_not_stop_the_run(self):
         # The model rule from setUp settles the type once the stored output can't be read.
-        FakeClient.sysconfig_jobs = {"dev-0001": ("jg-0001", "2026-11-10T00:00:00Z")}
+        FakeClient.stored_jobs = {"dev-0001": [("jg-0001", "2026-11-10T00:00:00Z", True)]}
         refused = PercepxionUnavailable("POST /v1/telemetry/result/search returned HTTP 400")
         job = make_job(self.source)
         with mock.patch.object(FakeClient, "cli_output", side_effect=refused):

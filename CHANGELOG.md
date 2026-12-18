@@ -6,6 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ### Added
 
+- **Exact SLC 9000 models without model rules**: when a unit's model fits several device types, a full sync has Percepxion run `show sysconfig` on it and creates the device with its exact type in the same run. The ambiguous-model finding now says what it's waiting for. It's the only command the plugin can start, it changes nothing on the unit, and each unit is asked at most once a day. On by default; turn it off with the new `identify_models` setting on the endpoint.
 - **Monitoring package** (`monitoring/`): Prometheus and Grafana in one compose file with pinned official images, a Lantronix console servers dashboard, 11 alert rules with tests, and the scrape configuration for the plugin's metrics. Set the host and a token, start it, and your console servers show within two minutes. Grafana and Prometheus listen on 127.0.0.1 by default and read the token and password from files.
 - **Direct SLC check** (Lantronix > SLC checks): for console servers you choose, the change watch reads the port list from the SLC itself and compares it with Percepxion's. A difference seen on two checks in a row opens a record under Lantronix > Percepxion drift, posts to chat, and shows in the new `lantronix_percepxion_drift`, `lantronix_slc_check_up` and `lantronix_slc_check_last_success_timestamp_seconds` metrics. Off by default. Each check pins the SLC's certificate, signs in once with the login in the new `slc_login` setting (with the required list of the only networks it may connect to); setting a certificate pin needs the new `pin_slccheck` permission, signs out, and warns when that login has more rights than reading ports needs. Adds a database migration.
 - **Chat**: syncs post console port changes (device attached, changed, removed) and cable drift opening or resolving to Slack or Microsoft Teams incoming webhooks, set with the new `chat_webhooks` setting. Device-reported values are escaped, a run posts at most 20 messages, and a failed post is retried once and never fails the sync.
@@ -15,6 +16,12 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 ### Changed
 
 - The change watch reads every console server's ports with one Percepxion port search, up to 1,000 ports a request, instead of one telemetry read per console server: a few requests per check for any fleet size. Measured on a lab SLC, a moved console cable shows in port search within 20 seconds of the per-server read. The first check after upgrading is a new baseline and syncs nothing. Full syncs also read ports 1,000 a page instead of 50.
+
+### Fixed
+
+- **Findings** lists each source's last full run, so a finding shows once and leaves the list when it's settled. Add `?job=<id>` for an earlier run.
+- A port the console server can't identify alternates between `Identifying` and `Unidentified` for as long as it stays cabled. Both are now stored as `Unidentified`, so it no longer fills the change log or makes the change watch sync the console server over and over.
+- A `show sysconfig` job that ran on several units is used for the units that finished, even while another unit in the same job hasn't.
 
 ## [0.10.1] - 2026-12-18
 

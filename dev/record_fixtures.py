@@ -123,7 +123,8 @@ def main():
     client.login()
     list(client.iter_devices())
     list(client.iter_ports())
-    jobs = client.latest_sysconfig_jobs()
+    jobs = {d: [j for j in js if j[2]] for d, js in client.sysconfig_jobs().items()}
+    jobs = {d: js[0] for d, js in jobs.items() if js}
     want = sys.argv[1] if len(sys.argv) > 1 else next(iter(jobs), None)
     if want in jobs:
         client.cli_output(jobs[want][0], want)

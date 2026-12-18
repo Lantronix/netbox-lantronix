@@ -56,6 +56,15 @@ def _to_timestamp(value: Any) -> float | None:
         return None
 
 
+def steady_state(state: str) -> str:
+    """A port's discovery state with ``Identifying`` read as ``Unidentified``.
+
+    The SLC retries a port it can't identify, so the port alternates between the two for as
+    long as it stays cabled. Both mean the same thing here: something is plugged in and isn't
+    named. Stored and compared as one state, a retry is no change."""
+    return "Unidentified" if state.strip().lower() == "identifying" else state
+
+
 def _supplies(attrs: dict) -> tuple[tuple[str, bool], ...]:
     out = []
     for key, name in (("power_supply_a", "a"), ("power_supply_b", "b")):

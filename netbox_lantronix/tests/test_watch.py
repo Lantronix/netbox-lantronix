@@ -87,3 +87,14 @@ def test_a_cable_move_changes_the_fingerprint():
     previous = {d: fingerprint(s) for d, s in before.items()}
     assert changed(previous, {d: fingerprint(s) for d, s in after.items()}) == {"D"}
     assert changed(previous, {d: fingerprint(s) for d, s in same.items()}) == set()
+
+
+def test_a_port_the_slc_keeps_retrying_is_no_change():
+    # An unidentified port alternates between the two states for as long as it stays cabled.
+    def seen(state):
+        states = from_port_search([port(1, state, hostname="", model="")], {"D"}, "org-1")
+        return {d: fingerprint(s) for d, s in states.items()}
+
+    assert changed(seen("Unidentified"), seen("Identifying")) == set()
+    assert changed(seen("Identifying"), seen("Managed")) == {"D"}
+    assert changed(seen("Identifying"), seen("Disconnected")) == {"D"}

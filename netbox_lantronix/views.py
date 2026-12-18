@@ -1,5 +1,6 @@
+from core.choices import JobStatusChoices
 from django.contrib import messages
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.views.generic import View
@@ -36,6 +37,22 @@ def links_for(user, queryset=None):
     return queryset.filter(device__in=Device.objects.restrict(user, "view"))
 
 
+def current_findings(queryset, sources=None):
+    """Findings from each source's last finished full run, so a settled one leaves the list.
+    Focused runs record none. A source with no full run on record keeps all its findings."""
+    wanted = Q(pk__in=[])
+    for source in PercepxionSource.objects.all() if sources is None else sources:
+        last_full = (
+            SyncJob.get_jobs(source)
+            .filter(status=JobStatusChoices.STATUS_COMPLETED, data__has_key="devices")
+            .exclude(data__has_key="focus")
+            .order_by("-started")
+            .first()
+        )
+        wanted |= Q(source=source, job=last_full) if last_full else Q(source=source)
+    return queryset.filter(wanted)
+
+
 #
 # Sources
 #
@@ -54,13 +71,8 @@ class PercepxionSourceView(generic.ObjectView):
     queryset = PercepxionSource.objects.all()
 
     def get_extra_context(self, request, instance):
-        runs = SyncJob.get_jobs(instance).exclude(started=None).order_by("-started")
-        last_job = runs.first()
-        # Focused runs record no findings: show the last full run's.
-        last_full = runs.exclude(data__has_key="focus").first()
-        findings = SyncFinding.objects.restrict(request.user, "view").filter(source=instance)
-        if last_full:
-            findings = findings.filter(job=last_full)
+        last_job = SyncJob.get_jobs(instance).exclude(started=None).order_by("-started").first()
+        findings = current_findings(SyncFinding.objects.restrict(request.user, "view"), [instance])
         cfg = endpoint_settings(instance) or {}
         findings_table = tables.SyncFindingTable(findings[:200])
         findings_table.configure(request)
@@ -244,6 +256,11 @@ class SyncFindingListView(generic.ObjectListView):
     table = tables.SyncFindingTable
     filterset = filtersets.SyncFindingFilterSet
     actions = {}
+
+    def get_queryset(self, request):
+        queryset = super().get_queryset(request)
+        # ?job=<id> shows an earlier run's findings.
+        return queryset if request.GET.get("job") else current_findings(queryset)
 
 
 #

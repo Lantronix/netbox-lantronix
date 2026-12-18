@@ -131,6 +131,7 @@ PLUGINS_CONFIG = {
                 # "ca_bundle": "/etc/ssl/px-ca.pem",   # CA bundle for on-premises Percepxion
                 # "proxy": "http://proxy.example.com:3128",
                 # "read_port_config": False,         # don't read each port's SSH port (see Open console)
+                # "identify_models": False,          # don't run show sysconfig (see Device models)
                 # "webhook_secrets": [os.environ["PERCEPXION_WEBHOOK_SECRET"]],  # turns on the events URL
             },
         },
@@ -156,6 +157,7 @@ PLUGINS_CONFIG = {
 - `organizations` limits which Percepxion organizations a source on this endpoint may sync. Set it whenever the Percepxion account can see more than one organization. Without it, anyone who can add or edit a source can sync any organization the account can see. A source whose organization isn't listed can't be saved and won't sync.
 - `verify` must be `True` or `False`; any other value stops the plugin at startup. Turning it off shows a warning on every source that uses the endpoint.
 - `read_port_config` must be `True` or `False`. It is on by default: see [Open console](#open-console).
+- `identify_models` must be `True` or `False`. It is on by default: see [Device models](#device-models).
 - `webhook_secrets` is a list of signing secrets, each at least 32 characters, or one comma-separated string. Set it to turn on the events URL for sources on this endpoint; see [Syncing on change](#syncing-on-change). List two while rotating a secret.
 - The plugin never follows HTTP redirects from the endpoint. Set `url` to the address that answers directly.
 - Endpoint changes take effect after a NetBox restart.
@@ -174,13 +176,16 @@ To keep NetBox current between scheduled syncs, see [Syncing on change](#syncing
 Percepxion reports an SLC 9000's model as its total number of serial ports and doesn't report the Ethernet switch module or the power supply type. Several SLC 9000 SKUs therefore look the same in Percepxion. The plugin picks the device type in this order:
 
 1. **Type override** for that device, if you set one
-2. **`show sysconfig` output** stored in Percepxion: if anyone has run `show sysconfig` on the unit through Percepxion (console editor or a CLI job), the plugin reads the exact model and power supply type from that output
+2. **`show sysconfig` output** stored in Percepxion, which names the exact model and power supply type
 3. **Model rule** on the source, matching Percepxion model plus RJ45 and USB port counts to one device type, for fleets that buy one variant
 4. A **single device type** that matches the port counts
+5. **Asking the unit**: when none of these settles an SLC 9000, a full sync has Percepxion run `show sysconfig` on it, waits up to 90 seconds and creates the device in the same run. An answer that comes later is used by the next sync
+
+`show sysconfig` is a read-only command and the only one the plugin can start. It goes only to units that are Connected, not already in NetBox and not settled another way, at most once a day each, as one Percepxion job for all of them. The **tenant_user** role is enough. To turn it off, set `"identify_models": False` on the endpoint.
 
 SLC 8000 units aren't matched to a device type automatically, because Percepxion doesn't report their module layout. Add a device override for each one under **Lantronix > Percepxion > Device overrides**.
 
-When none of these settles it, the device isn't created and an "ambiguous model" finding lists the candidate types. **Create rule** and **Override** on the finding open forms with the Percepxion values filled in and the device type choices limited to those candidates. EMG units resolve from Percepxion data alone.
+When none of these settles it, for example while the unit is Disconnected, the device isn't created and an "ambiguous model" finding says what it's waiting for and lists the candidate types. **Create rule** and **Override** on the finding open forms with the Percepxion values filled in and the device type choices limited to those candidates. EMG units resolve from Percepxion data alone.
 
 ### What the plugin changes in NetBox
 

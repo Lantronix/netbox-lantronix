@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from ..sanitize import clean_text
+from .records import steady_state
 
 SETTLE_SECONDS = 120  # a port the SLC changed this recently isn't compared yet
 CLOCK_AHEAD_SECONDS = 300  # SLC timestamps this far in the future are ignored, not trusted
@@ -192,7 +193,7 @@ def parse_ports(body) -> dict[int, SlcPort]:
             continue
         out[number] = SlcPort(
             number=number,
-            state=_text(item.get("discovery_state")),
+            state=steady_state(_text(item.get("discovery_state"))),
             hostname=_text(item.get("discovery_hostname")),
             model=_text(item.get("discovery_model")),
             updated=_timestamp(item.get("discovery_update_time")),

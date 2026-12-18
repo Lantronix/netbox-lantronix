@@ -4,9 +4,14 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-18
+
 ### Security
 
 - Endpoint settings, the Percepxion password included, can no longer be reached from export templates, config templates, custom links or webhook templates. Before, anyone allowed to write one of those templates could print the endpoint's username and password through a Percepxion source or a linked device.
+
+### Changed
+- Dependency updates (Dependabot): actions/setup-node 7.2.0 (the) (#45).
 
 ## [0.10.0] - 2026-11-24
 
@@ -150,7 +155,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 ### Added
 - First release. NetBox plugin that keeps NetBox current with the Lantronix SLC 9000, SLC 8000 and EMG console servers managed by Percepxion: devices, console server ports, port labels and attached-device facts.
 
-[Unreleased]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/Lantronix/netbox-lantronix/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Lantronix/netbox-lantronix/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Lantronix/netbox-lantronix/compare/v0.7.0...v0.8.0

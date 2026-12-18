@@ -16,6 +16,7 @@ class NetBoxLantronixConfig(PluginConfig):
         "sync_user": None,
         "endpoints": {},
         "firmware_targets": {},
+        "chat_webhooks": [],
     }
 
     def ready(self):
@@ -25,6 +26,14 @@ class NetBoxLantronixConfig(PluginConfig):
         from .endpoint_checks import validate_endpoints
 
         validate_endpoints(get_plugin_config(self.name, "endpoints"))
+        from .percepxion.chat import ChatConfigError, targets
+
+        try:
+            targets(get_plugin_config(self.name, "chat_webhooks"))
+        except ChatConfigError as exc:
+            from django.core.exceptions import ImproperlyConfigured
+
+            raise ImproperlyConfigured(f"netbox_lantronix: {exc}") from None
 
 
 config = NetBoxLantronixConfig

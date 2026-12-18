@@ -22,6 +22,7 @@ from pathlib import Path
 SHARED = (
     "percepxion/__init__.py",
     "percepxion/cabling.py",
+    "percepxion/chat.py",
     "percepxion/client.py",
     "percepxion/events.py",
     "percepxion/metrics.py",
@@ -36,6 +37,7 @@ SHARED = (
     "coverage/core.py",
     "tests/coverage_fixtures.py",
     "tests/test_cabling.py",
+    "tests/test_chat.py",
     "tests/test_client.py",
     "tests/test_coverage_core.py",
     "tests/test_events.py",

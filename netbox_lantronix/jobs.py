@@ -18,7 +18,8 @@ from netbox.jobs import JobRunner
 from netbox.plugins import get_plugin_config
 
 from .endpoint_checks import organization_allowed
-from .percepxion import metrics
+from .percepxion import chat, metrics
+from .percepxion.chat import port_events
 from .percepxion.client import AuthError, PartialData, PercepxionClient, PercepxionUnavailable
 from .percepxion.resolver import parse_sysconfig, sku_from_sysconfig
 from .percepxion.sync_requests import SyncRequests
@@ -162,7 +163,7 @@ class SyncJob(JobRunner):
         )
 
     def _sync(self, manual=False, focus=None):
-        from .sync.apply import SyncPermissionDenied, apply_plan, record_findings
+        from .sync.apply import SyncPermissionDenied, apply_plan, port_views, record_findings
 
         source = self.job.object
         cfg = self._check_can_run(source, manual, busy_ok=focus is not None)
@@ -170,10 +171,20 @@ class SyncJob(JobRunner):
         if focus is not None:
             self.logger.info(f"Focused sync of {len(focus)} console server(s)")
         plan = self._read_and_plan(source, cfg, focus)
+        chat_targets = _chat_targets()
+        before = port_views(source) if chat_targets else {}
+        drift_events = []
         try:
-            counts = apply_plan(plan, source, user)
+            counts = apply_plan(plan, source, user, drift_events)
         except SyncPermissionDenied as exc:
             raise JobFailed(f"Sync user lacks NetBox permission: {exc}") from None
+        if chat_targets:
+            # After the transaction: a chat outage never fails or slows the write.
+            events = port_events(before, port_views(source), "NetBox") + drift_events
+            if events:
+                counts["chat"] = chat.Poster(chat_targets, "NetBox", logger=self.logger).post(
+                    events
+                )
         if focus is None:
             counts["findings"] = record_findings(plan, source, self.job)
         else:
@@ -452,6 +463,15 @@ class WatchJob(JobRunner):
                 f"Ports changed on {len(moved)} console server(s); focused sync requested"
             )
         self.job.data = {"watched": len(current), "changed": len(moved), "unread": unread}
+
+
+def _chat_targets() -> list:
+    """Chat webhooks from the plugin settings. Checked at startup, so an error here means the
+    settings changed at run time: chat is skipped, the sync goes on."""
+    try:
+        return chat.targets(get_plugin_config("netbox_lantronix", "chat_webhooks"))
+    except chat.ChatConfigError:
+        return []
 
 
 def _metrics_error(source, stage) -> None:

@@ -231,3 +231,19 @@ class CableDriftTest(_CableWorld):
             "emg-01",
         ) in self.open_drift()
         assert CableDrift.objects.filter(port=self.port(1)).count() == 2
+
+    def test_drift_that_opens_or_resolves_becomes_a_chat_event(self):
+        from ..sync.apply import apply_plan
+
+        self.cable(1, self.cisco)
+        p, _ = self.run_sync(self.recabled())
+        events = []
+        Cable.objects.filter(terminations__termination_id=self.port(1).pk).delete()
+        self.cable(3, self.cisco)
+        p.observed = [x for x in self.recabled() if "attached" in x.facts]
+        apply_plan(p, self.source, self.w["user"], events)
+        assert sorted((e.kind, e.port, e.drift) for e in events) == [
+            ("drift_resolved", 1, "disconnected"),
+            ("drift_resolved", 3, "not_recorded"),
+        ]
+        assert all(e.source == "NetBox" and e.slc == "SLC-A" and e.lasted for e in events)

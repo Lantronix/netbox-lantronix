@@ -6,6 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ### Added
 
+- **Chat**: syncs post console port changes (device attached, changed, removed) and cable drift opening or resolving to Slack or Microsoft Teams incoming webhooks, set with the new `chat_webhooks` setting. Device-reported values are escaped, a run posts at most 20 messages, and a failed post is retried once and never fails the sync.
 - **Metrics**, `GET /api/plugins/lantronix/metrics/`: Prometheus metrics for your console servers and ports (state, attached device, health, firmware) and open cable drift, served from what the change watch last read, with stable metric names for dashboards and alert rules. Needs a NetBox token whose user may view Percepxion sources. The change watch now also makes one device search per check. New optional setting `firmware_targets`.
 - **Cable drift** (Lantronix > Cable drift): each sync records the console server ports where NetBox's console cable and the console server's report disagree (cabled but Disconnected, device reported but no cable, cabled to a different device), with what each side says, when it started and, once resolved, how long it lasted. Works with cable management on or off. Adds a database migration.
 

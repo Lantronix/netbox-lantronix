@@ -9,6 +9,7 @@ from .models import (
     PercepxionSource,
     SyncFinding,
 )
+from .percepxion.chat import short_duration
 
 
 class PercepxionSourceTable(NetBoxTable):
@@ -118,21 +119,6 @@ class SyncFindingTable(NetBoxTable):
             "fix",
         )
         default_columns = ("created", "source", "kind", "device_name", "detail", "fix")
-
-
-def short_duration(delta) -> str:
-    """'3d 4h', '2h 5m', '7m', '40s'."""
-    seconds = max(int(delta.total_seconds()), 0)
-    days, rest = divmod(seconds, 86400)
-    hours, rest = divmod(rest, 3600)
-    minutes, seconds = divmod(rest, 60)
-    if days:
-        return f"{days}d {hours}h"
-    if hours:
-        return f"{hours}h {minutes}m"
-    if minutes:
-        return f"{minutes}m"
-    return f"{seconds}s"
 
 
 class CableDriftTable(NetBoxTable):

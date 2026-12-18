@@ -136,6 +136,8 @@ PLUGINS_CONFIG = {
         },
         # Optional, for metrics: target firmware by model or product family.
         # "firmware_targets": {"SLC": "9.8.0.0R19"},
+        # Optional, chat: Slack or Teams incoming webhooks (see Chat).
+        # "chat_webhooks": [{"format": "slack", "url": os.environ["LANTRONIX_SLACK_WEBHOOK"]}],
     },
 }
 ```
@@ -223,6 +225,20 @@ It takes signed Percepxion events (webhook-payload v1: HMAC-SHA256 over `<timest
 **Change watch.** Set **Change watch interval** on a source (1 to 60 minutes, 0 is off) to check every linked console server's port state on that interval and request a focused sync for the ones whose ports changed since the last check. It needs no inbound connection, so it works where nothing can reach NetBox, with one Percepxion port search and one device search per check, a few requests for any fleet size. It also feeds the [metrics](#metrics). With events flowing, leave it off or set it long.
 
 **Sync API.** `POST /api/plugins/lantronix/sources/<id>/sync/` with `{"device_ids": ["<Percepxion device ID>", ...]}` (1 to 500) requests a focused sync and answers 202, even while another sync runs. Without a body it queues a full sync as **Sync now** does: 202 with the job, or 409 when a run is already queued or running. Both need an API token whose user has the sync permission.
+
+## Chat
+
+Every sync, full or focused, can post console port changes and cable drift to Slack or Microsoft Teams through incoming webhooks. List them in `chat_webhooks` (see [Configuration](#configuration)): `format` is `slack` for a Slack incoming webhook or `teams` for a Teams Workflows webhook, which gets an Adaptive Card. A webhook URL is a credential, so read it from the environment as the Percepxion password is. The plugin refuses to start with an entry that isn't `https://` or names another format.
+
+| Message | When |
+|---|---|
+| New device on port N | A port with no device now has one |
+| Different device on port N | The attached device's model, serial or hostname changed |
+| Device removed from port N | A port that had a device now has none (the message names the device that was there) |
+| Cable drift on port N | Cable drift opened (see [Cable drift](#cable-drift)) |
+| Cable drift resolved on port N | Cable drift closed, with how long it lasted |
+
+Each message lists the console server, port, model, hostname and state (or, for drift, what's recorded and what's reported). State changes while a device stays attached, last-seen updates and label edits aren't posted, and neither is anything from a console server's first sync. A run posts at most 20 messages; the rest become one "N more console port changes" message. Values that attached devices report are cut to 100 characters and escaped, so a device can't add mentions, links or formatting. A failed post is logged with its HTTP status, never the URL, and retried once after 5 seconds; it never fails or holds up the sync. Messages are posted after the sync's writes are saved.
 
 ## Metrics
 

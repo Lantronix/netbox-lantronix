@@ -520,6 +520,18 @@ def test_request_sysconfig_sends_exactly_one_kind_of_job(server):
     }
 
 
+def test_every_job_gets_its_own_name(server):
+    # Percepxion answers NAME_EXIST (HTTP 400) to a name it has seen before.
+    server.add(*LOGIN, ok_login())
+    reply = {"job": [{"job_group_id": "jg-0009"}]}
+    server.add(*JOB_CREATE, FakeResponse(200, reply), FakeResponse(200, reply))
+    c = make_client()
+    c.request_sysconfig(["dev-0001"])
+    c.request_sysconfig(["dev-0001"])
+    first, second = server.bodies("/v1/job/jobgroup/create")
+    assert first["name"] != second["name"]
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -530,13 +542,17 @@ def test_request_sysconfig_sends_exactly_one_kind_of_job(server):
         {"op_code": "pull"},
         {"content_id": "c1"},
         {"config_tml_id": "t1"},
+        {"name": "Lantronix integration: read exact model"},
+        {"name": "Something else (0123456789ab)"},
     ],
 )
 def test_any_other_job_is_refused_before_io(change):
     c = make_client()
     with mock.patch.object(requests.Session, "request") as req:
+        name = f"{client_mod.SYSCONFIG_JOB_NAME} (0123456789ab)"
+        body = {**client_mod.SYSCONFIG_JOB, "name": name, "device_id": ["d"], **change}
         with pytest.raises(ForbiddenRequest):
-            c._request(*JOB_CREATE, {**client_mod.SYSCONFIG_JOB, "device_id": ["d"], **change})
+            c._request(*JOB_CREATE, body)
         req.assert_not_called()
 
 

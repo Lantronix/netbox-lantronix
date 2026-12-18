@@ -10,6 +10,8 @@ required and TLS verification is on by default.
 
 from __future__ import annotations
 
+import re
+import uuid
 from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
@@ -58,7 +60,6 @@ ITM_DEV_TYPE = "ltrx_itm"
 SYSCONFIG_OPERATION = "show sysconfig"
 COMPLETED = "Completed"
 SYSCONFIG_JOB = {
-    "name": "Lantronix integration: read exact model",
     "description": "show sysconfig, run to identify the device type",
     "enable": True,
     "type": "command",
@@ -66,6 +67,10 @@ SYSCONFIG_JOB = {
     "op_code": "execute",
     "operation": SYSCONFIG_OPERATION,
 }
+# Percepxion refuses a job whose name was ever used before (HTTP 400, NAME_EXIST), finished or
+# not, so each job's name ends in its own ID.
+SYSCONFIG_JOB_NAME = "Lantronix integration: read exact model"
+SYSCONFIG_JOB_NAME_RE = re.compile(re.escape(SYSCONFIG_JOB_NAME) + r" \([0-9a-f]{12}\)")
 
 
 class PercepxionError(Exception):
@@ -140,7 +145,8 @@ class PercepxionClient:
             raise ForbiddenRequest(f"{method} {path} is not on the Percepxion allowlist")
         if path == JOB_CREATE_PATH:
             job = {k: v for k, v in body.items() if k not in ("device_id", "tenant_id")}
-            if job != SYSCONFIG_JOB:
+            name = str(job.pop("name", ""))
+            if job != SYSCONFIG_JOB or not SYSCONFIG_JOB_NAME_RE.fullmatch(name):
                 raise ForbiddenRequest(f"Only {SYSCONFIG_OPERATION} may be run through Percepxion")
         try:
             # Redirects are never followed: requests would send the session token, and on a
@@ -335,7 +341,8 @@ class PercepxionClient:
         The one command this client can start. It's read-only on the unit, and ``_request``
         refuses a job with any other content."""
         self._ensure_login()
-        body = {**SYSCONFIG_JOB, "device_id": list(device_ids)}
+        name = f"{SYSCONFIG_JOB_NAME} ({uuid.uuid4().hex[:12]})"
+        body = {**SYSCONFIG_JOB, "name": name, "device_id": list(device_ids)}
         if tenant_id:
             body["tenant_id"] = tenant_id
         data = self._request("POST", JOB_CREATE_PATH, body)

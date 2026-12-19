@@ -112,6 +112,8 @@ def fake_request(user):
             "GET": {},
             "FILES": {},
             "path": "",
+            # NetBox copies path_info for webhook and script event rules.
+            "path_info": "",
             "method": "POST",
         }
     )

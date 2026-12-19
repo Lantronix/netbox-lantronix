@@ -4,6 +4,10 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+### Fixed
+
+- On NetBox 4.7, a sync that changed something failed with `'NetBoxFakeRequest' object has no attribute 'path_info'`, and its changes were lost, when a webhook or script event rule acted on an object the sync changed.
+
 ## [0.10.1] - 2026-12-18
 
 ### Security

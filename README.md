@@ -267,6 +267,8 @@ To install it, upload [`netbox_lantronix/coverage/console_coverage_gate.py`](net
 
 The gate needs the console cables in NetBox: each device's console port cabled to the SLC console server port that reaches it. The plugin doesn't create those cables. The script is read only and reports only what the requesting user may view; a cable whose SLC end the user can't see is reported as `peer_not_visible`, with no SLC details.
 
+To run it through the REST API, as the Ansible role does, the token's user needs `view` and `run` on the script. NetBox 4.7.4 and later return a script's result only to a user who can view its job, so that user also needs `view` on **Core > Job**; the constraint `{"user__username": "<that user>"}` limits it to its own jobs.
+
 Each device in the report gets a reason when it isn't covered: `no_console_port`, `no_console_cable`, `peer_not_visible`, `peer_not_console_server`, `slc_not_synced`, `port_name_unparsed`, `no_slc_host`, `port_state_unknown`, `port_state_not_ready` or `ssh_disabled` (SSH to that console server port is turned off on the unit). The report's `ssh_port` is the port's own SSH port when a sync has read it. The script returns the full report as JSON (schema `aoob.console-coverage/v1`).
 
 ## Troubleshooting

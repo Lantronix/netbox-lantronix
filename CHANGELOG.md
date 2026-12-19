@@ -4,6 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-19
+
 ### Fixed
 
 - On NetBox 4.7, a sync that changed something failed with `'NetBoxFakeRequest' object has no attribute 'path_info'`, and its changes were lost, when a webhook or script event rule acted on an object the sync changed.
@@ -159,7 +161,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 ### Added
 - First release. NetBox plugin that keeps NetBox current with the Lantronix SLC 9000, SLC 8000 and EMG console servers managed by Percepxion: devices, console server ports, port labels and attached-device facts.
 
-[Unreleased]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/Lantronix/netbox-lantronix/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Lantronix/netbox-lantronix/compare/v0.8.0...v0.9.0

@@ -2,6 +2,10 @@
 # scripts/check_shared.py fails CI when the copies differ, so change both.
 """Cable decisions from SLC port reports (no database)."""
 
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
 from netbox_lantronix.percepxion.cabling import (
     OTHER,
     ConsolePortRef,
@@ -9,6 +13,7 @@ from netbox_lantronix.percepxion.cabling import (
     Delete,
     ObservedPort,
     Target,
+    parse_remove_after,
     plan_cables,
 )
 
@@ -155,3 +160,117 @@ def test_a_device_claim_never_pulls_a_cable_off_a_port_still_in_use():
     plan = plan_cables(observed, {"p14": "cc"}, [cisco])
     assert plan.is_empty()
     assert [f.kind for f in plan.findings] == ["still_reported_elsewhere"]
+
+
+NOW = datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
+
+
+def dark(minutes=None):
+    """Port 3, Disconnected; ``minutes`` since an earlier run first saw it so."""
+    since = NOW - timedelta(minutes=minutes) if minutes is not None else None
+    return ObservedPort(
+        "slc", "p3", "Disconnected", False, label="SLC Port-03", no_signal_since=since
+    )
+
+
+def wait(port_, remove_after, cables=None):
+    cables = {"p3": "cisco-con"} if cables is None else cables
+    return plan_cables([port_], cables, [], remove_after=parse_remove_after(remove_after), now=NOW)
+
+
+def test_remove_after_values():
+    for text, expected in {
+        "0": timedelta(0),
+        0: timedelta(0),
+        "15m": timedelta(minutes=15),
+        "4h": timedelta(hours=4),
+        "2d": timedelta(days=2),
+        "1d 6h": timedelta(days=1, hours=6),
+        " 1D6H30M ": timedelta(days=1, hours=6, minutes=30),
+        "0m": timedelta(0),
+        "never": None,
+        "Never": None,
+    }.items():
+        assert parse_remove_after(text) == expected, text
+
+
+def test_remove_after_refuses_anything_it_would_have_to_guess():
+    for text in ("", " ", "15", "-1h", "1.5h", "6h 1d", "1h 1h", "soon", "2w", "1d,6h", None, True):
+        with pytest.raises(ValueError):
+            parse_remove_after(text)
+
+
+def test_zero_removes_the_cable_in_the_run_that_sees_no_signal():
+    plan = wait(dark(), "0")
+    assert plan.deletes == [Delete("p3", "disconnected", "SLC Port-03")]
+    assert not plan.no_signal and not plan.findings
+
+
+def test_a_wait_starts_in_the_run_that_first_sees_no_signal():
+    plan = wait(dark(), "4h")
+    assert plan.is_empty() and plan.unchanged == 1
+    assert plan.no_signal == {"p3": NOW}
+    (finding,) = plan.findings
+    assert finding.kind == "cabled_no_signal"
+    assert "after 2026-12-30 16:00 UTC" in finding.detail
+
+
+def test_a_wait_ends_when_the_time_is_up():
+    before = wait(dark(239), "4h")
+    assert before.is_empty() and before.no_signal == {"p3": NOW - timedelta(minutes=239)}
+    after = wait(dark(240), "4h")
+    since = NOW - timedelta(minutes=240)
+    assert after.deletes == [Delete("p3", "disconnected", "SLC Port-03", since)]
+    assert not after.no_signal and not after.findings
+
+
+def test_never_keeps_the_cable():
+    plan = wait(dark(10**6), "never")
+    assert plan.is_empty() and list(plan.no_signal) == ["p3"]
+    assert "delete it if it was pulled" in plan.findings[0].detail
+
+
+def test_signal_coming_back_ends_the_wait():
+    """Powered on again: any state but Disconnected forgets the time, named device or not."""
+    for state, attached in (("Identifying", False), ("Managed", True)):
+        o = ObservedPort("slc", "p3", state, attached, no_signal_since=NOW - timedelta(days=9))
+        plan = wait(o, "2d")
+        assert plan.is_empty() and not plan.no_signal, state
+
+
+def test_no_wait_for_a_port_without_a_cable_or_with_other_cabling():
+    assert not wait(dark(), "2d", {}).no_signal
+    panel = wait(dark(10**5), "2d", {"p3": OTHER})
+    assert panel.is_empty() and not panel.no_signal
+
+
+def test_a_move_and_a_replacement_do_not_wait():
+    cisco = Target("cisco", "edge", "S1", (ConsolePortRef("cc", "Console", "p14"),))
+    observed = [port(14), port(3, "Managed", True, "S1")]
+    for text in ("2d", "never"):
+        plan = plan_cables(
+            observed,
+            {"p14": "cc", "p3": "firewall-con"},
+            [cisco],
+            remove_after=parse_remove_after(text),
+            now=NOW,
+        )
+        assert {(d.port, d.reason) for d in plan.deletes} == {("p14", "moved"), ("p3", "replaced")}
+        assert [c.port for c in plan.creates] == ["p3"]
+        assert not plan.no_signal and not plan.findings
+
+
+def test_hostname_only_match_moves_its_own_cable_to_a_free_port():
+    """A device with no serial on record still moves, as long as nothing contradicts the name."""
+    ref = (ConsolePortRef("cc", "Console", "p14"),)
+    observed = [port(14), port(3, "Managed", True, "S1", "edge-switch-01")]
+    never = {"remove_after": None, "now": NOW}
+    named = Target("cisco", "edge-switch-01", "", ref)
+    plan = plan_cables(observed, {"p14": "cc"}, [named], **never)
+    assert plan.deletes == [Delete("p14", "moved", "SLC Port-03")]
+    assert [(c.port, c.matched_on) for c in plan.creates] == [("p3", "hostname")]
+
+    other = Target("cisco", "edge-switch-01", "S2", ref)  # same name, different serial
+    plan = plan_cables(observed, {"p14": "cc"}, [other], **never)
+    assert plan.is_empty()
+    assert [f.kind for f in plan.findings] == ["hostname_only_match", "cabled_no_signal"]

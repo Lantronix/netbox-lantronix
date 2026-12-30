@@ -4,6 +4,14 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+### Added
+
+- **Remove cable after no signal for** on a Percepxion source sets how long **Manage console cables** keeps a cable after its port loses signal: `0`, `never`, or days, hours and minutes such as `2d`, `4h`, `15m` or `1d 6h`. A device that is powered off looks the same to the console server as a cable that was pulled, so a wait keeps cables through maintenance and power cuts. The default, `0`, removes the cable at the next sync, as before. While a cable is kept, a **Cabled, no signal** finding gives the port and the time. Run the database migration when you upgrade.
+
+### Fixed
+
+- A device matched on hostname only that moves to a free port is updated in one sync instead of two, when its serial number in NetBox doesn't contradict the one it reports.
+
 ## [0.10.2] - 2026-12-19
 
 ### Fixed

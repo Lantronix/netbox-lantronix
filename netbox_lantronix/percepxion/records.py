@@ -33,6 +33,15 @@ def _str_or_none(value: Any) -> str | None:
     return str(value)
 
 
+def steady_state(state: str) -> str:
+    """A port's discovery state with ``Identifying`` read as ``Unidentified``.
+
+    The SLC retries a port it can't identify, so the port alternates between the two for as
+    long as it stays cabled. Both mean the same thing here: something is plugged in and isn't
+    named. Stored and compared as one state, a retry is no change."""
+    return "Unidentified" if state.strip().lower() == "identifying" else state
+
+
 @dataclass(frozen=True)
 class PxDevice:
     device_id: str

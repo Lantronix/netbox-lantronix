@@ -269,7 +269,7 @@ To turn the read off, set `"read_port_config": False` on the endpoint. Every but
 
 ## Console coverage gate
 
-The plugin includes a NetBox script that reports, for the devices you choose, which ones have a ready console path: a console cable in NetBox to a port on a synced SLC, with that port in a ready state (Managed or Identified by default). Run it before a change, and stop the change when any device has no way back.
+The plugin includes a NetBox script that reports, for the devices you choose, which ones have a ready console path: a console cable in NetBox to a port on a synced SLC, with that port in a ready state (Managed or Identified by default). Those states come from serial discovery, which needs SLC 9000 firmware 9.8.0.0 or later. Run it before a change, and stop the change when any device has no way back.
 
 The `oob_coverage_gate` role in the [lantronix.oob](https://github.com/Lantronix/ansible-collection-oob) Ansible collection runs this script by name (`ConsoleCoverageGate`) and fails the play when a device isn't covered.
 

@@ -68,6 +68,18 @@ def test_identifying_port_has_state_only():
     assert (s.state, s.attached, s.model) == ("Unidentified", False, "")
 
 
+def test_retrying_an_unidentified_port_is_no_change():
+    def read(status):
+        items = [{"name": "dp_info/status", "value": status}]
+        return parse_port_states(
+            {"status_record": [{"name": "telemetry/port:5/status_record/dp_info", "items": items}]}
+        )
+
+    assert read("Identifying") == read("Unidentified")
+    assert read("Authenticating") != read("Unidentified")
+    assert read("Partially Identified")[5].state == "Partially Identified"
+
+
 def test_config_text_never_leaves_the_parser():
     assert "FIXTURE-SECRET-MARKER" in FIXTURE.read_text()
     assert "FIXTURE-SECRET-MARKER" not in repr(states())

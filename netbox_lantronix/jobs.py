@@ -8,14 +8,18 @@ import logging
 from collections import Counter
 from datetime import timedelta
 
+import django_rq
 from core.choices import JobStatusChoices
 from core.exceptions import JobFailed
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db import transaction
 from django.utils import timezone
-from netbox.jobs import JobRunner
+from netbox.jobs import JobRunner, system_job
 from netbox.plugins import get_plugin_config
+from rq.job import JobStatus
+from utilities.rqworker import get_queue_for_model
 
 from . import slc_checks
 from .endpoint_checks import organization_allowed
@@ -33,6 +37,9 @@ FOCUS_DELAY = 5  # seconds: requests arriving together join one focused sync
 REQUEUE_DELAY = 15  # seconds: a focused sync that found another sync running tries again
 WATCH_CACHE_TTL = 24 * 60 * 60
 METRICS_CACHE_TTL = 7 * 24 * 60 * 60
+SYNC_PERM = "netbox_lantronix.sync_percepxionsource"
+INTERRUPTED_CHECK = 10  # minutes
+NO_TASK_GRACE = timedelta(hours=1)
 
 
 def metrics_key(source_pk) -> str:
@@ -65,8 +72,79 @@ def running_jobs(source, exclude_pk=None):
     return jobs.exclude(pk=exclude_pk) if exclude_pk else jobs
 
 
+# -- interrupted runs ------------------------------------------------------------------------
+#
+# When a worker is killed during a run (a host restart, out of memory), NetBox never hears how the
+# run ended: its job stays "running" and, for a periodic job, the next run is never scheduled. RQ
+# does know, so a job that is running in NetBox but over in RQ was interrupted.
+
+TASK_OVER = (JobStatus.FINISHED, JobStatus.FAILED, JobStatus.STOPPED, JobStatus.CANCELED)
+
+
+def _was_interrupted(job) -> bool:
+    queue = django_rq.get_queue(job.queue_name or get_queue_for_model(job.object_type.model))
+    task = queue.fetch_job(str(job.job_id))
+    if task is None:
+        # Redis lost the task, or the job runs without one (enqueue with immediate=True).
+        return bool(job.started) and timezone.now() - job.started > NO_TASK_GRACE
+    return task.get_status(refresh=False) in TASK_OVER
+
+
+def end_interrupted(runner, source):
+    """Mark this source's interrupted runs as errored. Returns those jobs."""
+    ended = []
+    for job in runner.get_jobs(source).filter(status=JobStatusChoices.STATUS_RUNNING):
+        if not _was_interrupted(job):
+            continue
+        with transaction.atomic():
+            # The run may have ended by itself since the query: RQ hears of that after NetBox.
+            job = (
+                runner.get_jobs(source)
+                .select_for_update(of=("self",))
+                .filter(pk=job.pk, status=JobStatusChoices.STATUS_RUNNING)
+                .first()
+            )
+            if job is None:
+                continue
+            job.terminate(
+                status=JobStatusChoices.STATUS_ERRORED,
+                error="The worker stopped during this run, for example in a restart",
+            )
+        worker_log.warning(f"{job.name} job {job.pk} was interrupted; marked as errored")
+        ended.append(job)
+    return ended
+
+
+def resume_interrupted(source):
+    """End interrupted runs, and go on with the schedule of the periodic ones, if the user who
+    set it may still sync the source."""
+    for runner, interval, start in (
+        (SyncJob, source.sync_interval, schedule),
+        (WatchJob, source.watch_interval, schedule_watch),
+    ):
+        periodic = [j for j in end_interrupted(runner, source) if j.interval]
+        if not periodic or not source.enabled or periodic[0].interval != interval:
+            continue
+        user = periodic[0].user
+        if user and user.has_perm(SYNC_PERM, source):
+            start(source, user=user)
+        else:
+            worker_log.warning(
+                f"{runner.name} schedule for source '{source}' stopped after an interrupted run: "
+                "the user who set it can no longer sync this source. Save the source to restart it"
+            )
+
+
+def _stop_if_suspended(job):
+    """``suspend`` clears the interval of a run in progress. NetBox schedules the next run from
+    this job object, which still has it."""
+    if job.interval and type(job).objects.filter(pk=job.pk, interval__isnull=True).exists():
+        job.interval = None
+
+
 def sync_is_active(source) -> bool:
     """True if a run for this source is pending to start now or running (not a future schedule)."""
+    resume_interrupted(source)
     now = timezone.now()
     return (
         SyncJob.get_jobs(source)
@@ -98,6 +176,12 @@ class SyncJob(JobRunner):
             except PercepxionUnavailable as exc:
                 name = clean_text(dev.name, 64)
                 self.logger.warning(f"Port state unavailable for {name}: {exc}")
+                continue
+            if not states[dev.device_id]:
+                self.logger.warning(
+                    f"Percepxion has no port telemetry for {clean_text(dev.name, 64)}, so its "
+                    "port states and cables aren't updated. Turn on telemetry for it in Percepxion"
+                )
         return [merge_state(p, states.get(p.device_id, {}).get(p.number)) for p in px_ports]
 
     def run(self, *args, manual=False, focus=False, **kwargs):
@@ -109,7 +193,10 @@ class SyncJob(JobRunner):
             self.job.interval = None
             self.logger.info("Schedule changed or duplicated; this periodic run stops its chain")
             return
-        self._guarded(manual)
+        try:
+            self._guarded(manual)
+        finally:
+            _stop_if_suspended(self.job)
 
     def _run_focused(self):
         """Sync only the console servers requested since the last focused run (events, the
@@ -231,6 +318,7 @@ class SyncJob(JobRunner):
                 f"Login backoff until {source.backoff_until:%Y-%m-%d %H:%M} UTC; "
                 "fix the endpoint credentials and restart NetBox, then Sync now"
             )
+        resume_interrupted(source)
         if running_jobs(source, exclude_pk=self.job.pk).exists():
             if busy_ok:
                 raise _Busy
@@ -364,6 +452,12 @@ class WatchJob(JobRunner):
         name = "Percepxion change watch"
 
     def run(self, *args, **kwargs):
+        try:
+            self._check()
+        finally:
+            _stop_if_suspended(self.job)
+
+    def _check(self):
         source = self.job.object
         if self.job.interval and _watch_superseded(source, self.job):
             self.job.interval = None
@@ -489,6 +583,7 @@ def schedule_watch(source, user=None):
     waiting.exclude(pk=keep.pk if keep else None).delete()
     if keep:
         return keep
+    end_interrupted(WatchJob, source)
     running = (
         WatchJob.get_jobs(source)
         .filter(status=JobStatusChoices.STATUS_RUNNING, interval=source.watch_interval)
@@ -550,13 +645,17 @@ def _sync_user():
 def suspend(source):
     """Remove pending scheduled runs and watch checks; used when a user without the sync action
     saves a source."""
+    for runner in (SyncJob, WatchJob):
+        # Without an interval, a run in progress doesn't schedule the next one (_stop_if_suspended),
+        # and an interrupted one can't bring the schedule back.
+        runner.get_jobs(source).filter(status=JobStatusChoices.STATUS_RUNNING).update(interval=None)
     waiting_watch(source).delete()
     return waiting_periodic(source).delete()
 
 
 def apply_schedule_for(source, user):
     """Schedule if ``user`` may sync this source, else suspend. Returns True if scheduled."""
-    if user.has_perm("netbox_lantronix.sync_percepxionsource", source):
+    if user.has_perm(SYNC_PERM, source):
         schedule(source, user)
         schedule_watch(source, user)
         return True
@@ -579,7 +678,23 @@ def schedule(source, user=None):
     waiting.exclude(pk=keep.pk if keep else None).delete()
     if keep:
         return keep
+    end_interrupted(SyncJob, source)
     running = running_jobs(source).filter(interval=source.sync_interval).first()
     if running:
         return running  # NetBox schedules its next run when it finishes
     return SyncJob.enqueue(instance=source, interval=source.sync_interval, user=user)
+
+
+@system_job(interval=INTERRUPTED_CHECK)
+class InterruptedCheckJob(JobRunner):
+    """NetBox starts this in every worker. Without it, an interrupted periodic run would stop its
+    schedule until someone saves the source."""
+
+    class Meta:
+        name = "Percepxion interrupted run check"
+
+    def run(self, *args, **kwargs):
+        from .models import PercepxionSource
+
+        for source in PercepxionSource.objects.all():
+            resume_interrupted(source)

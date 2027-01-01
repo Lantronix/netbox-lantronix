@@ -5,6 +5,7 @@ from unittest import mock
 from core.models import ObjectChange
 from dcim.models import ConsoleServerPort, Device, Site
 from django.test import TestCase
+from utilities.request import copy_safe_request
 
 from ..models import DeviceLink, PortFacts, SyncFinding
 from ..sync.apply import (
@@ -12,6 +13,7 @@ from ..sync.apply import (
     apply_plan,
     build_context,
     build_snapshot,
+    fake_request,
     record_findings,
 )
 from ..sync.planner import DeviceCreate, Plan, plan
@@ -95,6 +97,11 @@ class ApplyTest(TestCase):
             )
         )
         self.assertEqual(users, {"percepxion-sync"})
+
+    def test_netbox_can_copy_the_sync_request_for_event_rules(self):
+        # NetBox does this for every webhook or script event rule that acts on a synced object.
+        copied = copy_safe_request(fake_request(self.w["user"]))
+        self.assertEqual((copied.user, copied.method), (self.w["user"], "POST"))
 
     def test_second_run_writes_no_change_records(self):
         self.run_sync()

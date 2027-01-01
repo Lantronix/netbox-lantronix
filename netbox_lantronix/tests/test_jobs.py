@@ -363,6 +363,19 @@ class SyncJobTest(TestCase):
         self.assertEqual(job.data["devices"]["created"], 1)
         enqueue.assert_not_called()  # a one-off run schedules nothing
 
+    def test_a_device_without_port_telemetry_is_named_in_the_log(self):
+        job = mock.Mock()
+        client = mock.Mock()
+        client.port_states.return_value = {}
+        source = mock.Mock(organization_id="org")
+        device = mock.Mock(device_id="d1", org_ids={"org"})
+        device.name = "SLC-A"
+        port = mock.Mock(device_id="d1", number=1)
+        self.assertEqual(SyncJob._with_port_states(job, client, source, [device], [port]), [port])
+        message = job.logger.warning.call_args[0][0]
+        self.assertIn("no port telemetry for SLC-A", message)
+        self.assertIn("Turn on telemetry", message)
+
     def test_handle_keeps_the_failure_reason_on_the_job(self):
         FakeClient.fail_login = True
         job = make_job(self.source, JobStatusChoices.STATUS_PENDING)

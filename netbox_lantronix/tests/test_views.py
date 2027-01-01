@@ -410,6 +410,7 @@ class ViewTest(TestCase):
             "sync_interval": 60,
             "watch_interval": 0,
             "ssh_base_port": 3000,
+            "cable_no_signal_after": "2d",
         }
         with (
             mock.patch("netbox_lantronix.jobs.suspend") as suspend,
@@ -418,6 +419,8 @@ class ViewTest(TestCase):
             self.client.force_login(editor)
             r = self.client.post(self.source.get_absolute_url() + "edit/", data)
             self.assertEqual(r.status_code, 302)
+            self.source.refresh_from_db()
+            self.assertEqual(self.source.cable_no_signal_after, "2d")
             suspend.assert_called_once()
             schedule.assert_not_called()
             self.client.force_login(self.admin)

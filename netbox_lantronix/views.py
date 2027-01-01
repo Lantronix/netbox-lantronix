@@ -8,7 +8,7 @@ from netbox.views import generic
 from utilities.views import register_model_view
 
 from . import filtersets, forms, tables
-from .jobs import SyncJob, sync_is_active
+from .jobs import SYNC_PERM, SyncJob, sync_is_active
 from .models import (
     CableDrift,
     DeviceLink,
@@ -21,8 +21,6 @@ from .models import (
     SyncFinding,
     endpoint_settings,
 )
-
-SYNC_PERM = "netbox_lantronix.sync_percepxionsource"
 
 
 def links_for(user, queryset=None):

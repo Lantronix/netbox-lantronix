@@ -20,8 +20,32 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 ### Fixed
 
 - **Findings** lists each source's last full run, so a finding shows once and leaves the list when it's settled. Add `?job=<id>` for an earlier run.
-- A port the console server can't identify alternates between `Identifying` and `Unidentified` for as long as it stays cabled. Both are now stored as `Unidentified`, so it no longer fills the change log or makes the change watch sync the console server over and over.
 - A `show sysconfig` job that ran on several units is used for the units that finished, even while another unit in the same job hasn't.
+
+## [0.11.1] - 2027-01-01
+
+### Fixed
+
+- A sync or change watch cut off by a host restart stayed **Running** in NetBox for good. Its schedule stopped, and after an interrupted sync every later sync of that source failed with "Another sync for this source is running". NetBox now marks such a run as **Errored** and goes on with the schedule, within about 10 minutes of the workers noticing it. A new system job, **Percepxion interrupted run check**, does this; **Sync now** and saving the source do it at once. A schedule goes on only if the user who set it may still sync the source.
+- When a user without the sync permission saved a source while its sync or change watch was running, the schedule went on. That run is now the last one.
+
+## [0.11.0] - 2027-01-01
+
+### Added
+
+- **Remove cable after no signal for** on a Percepxion source sets how long **Manage console cables** keeps a cable after its port loses signal: `0`, `never`, or days, hours and minutes such as `2d`, `4h`, `15m` or `1d 6h`. A device that is powered off looks the same to the console server as a cable that was pulled, so a wait keeps cables through maintenance and power cuts. The default, `0`, removes the cable at the next sync, as before. While a cable is kept, a **Cabled, no signal** finding gives the port and the time. Run the database migration when you upgrade.
+
+### Fixed
+
+- The job log now warns when Percepxion has no port telemetry for a console server. Telemetry is off for a newly registered device, and the sync left its port states and cables unchanged without saying why.
+- A port the console server can't identify, which is normal for servers and PDUs, alternates between `Identifying` and `Unidentified` for as long as it stays cabled. Both are now stored as `Unidentified`, so it no longer fills the change log or makes the change watch sync the console server over and over.
+- A device matched on hostname only that moves to a free port is updated in one sync instead of two, when its serial number in NetBox doesn't contradict the one it reports.
+
+## [0.10.2] - 2026-12-19
+
+### Fixed
+
+- On NetBox 4.7, a sync that changed something failed with `'NetBoxFakeRequest' object has no attribute 'path_info'`, and its changes were lost, when a webhook or script event rule acted on an object the sync changed.
 
 ## [0.10.1] - 2026-12-18
 
@@ -174,7 +198,10 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 ### Added
 - First release. NetBox plugin that keeps NetBox current with the Lantronix SLC 9000, SLC 8000 and EMG console servers managed by Percepxion: devices, console server ports, port labels and attached-device facts.
 
-[Unreleased]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/Lantronix/netbox-lantronix/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/Lantronix/netbox-lantronix/compare/v0.11.0...v0.11.1
+[0.11.0]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.2...v0.11.0
+[0.10.2]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/Lantronix/netbox-lantronix/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Lantronix/netbox-lantronix/compare/v0.8.0...v0.9.0

@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
     dependencies = [
         ("extras", "0138_customfieldchoiceset_choice_colors"),
-        ("netbox_lantronix", "0010_cable_drift"),
+        ("netbox_lantronix", "0011_cable_drift"),
     ]
 
     operations = [

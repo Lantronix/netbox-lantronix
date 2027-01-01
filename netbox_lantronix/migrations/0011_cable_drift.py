@@ -4,7 +4,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("netbox_lantronix", "0009_source_watch_interval"),
+        ("netbox_lantronix", "0010_cable_no_signal_after"),
     ]
 
     operations = [

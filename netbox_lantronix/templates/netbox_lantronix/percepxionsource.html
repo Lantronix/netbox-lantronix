@@ -33,6 +33,7 @@
           <tr><th scope="row">SSH base port</th><td>{{ object.ssh_base_port }}</td></tr>
           <tr><th scope="row">"Open in Percepxion"</th><td>{% checkmark object.percepxion_link %}</td></tr>
           <tr><th scope="row">Manage console cables</th><td>{% checkmark object.manage_cables %}</td></tr>
+          <tr><th scope="row">Remove cable after no signal for</th><td>{{ object.cable_no_signal_after }}</td></tr>
           {% if object.backoff_until %}<tr><th scope="row">Login backoff until</th><td>{{ object.backoff_until|isodatetime }}</td></tr>{% endif %}
         </table>
       </div>

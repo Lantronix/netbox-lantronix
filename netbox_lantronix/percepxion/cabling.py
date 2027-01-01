@@ -6,13 +6,20 @@ With cable management on, Percepxion is the system of record for console cables 
 SLC's ports: the SLC sees the line signals and the attached device, so its report wins over a
 cable someone drew earlier. The rules are deliberately narrow:
 
-- Delete a port's cable only when the port is Disconnected (no line signals). A port that is
-  Identifying, Unidentified or Authenticating has something plugged in that discovery hasn't
-  named yet; its cable is left alone.
+- Disconnected means no line signals. A device that is powered off looks the same as a cable
+  that was pulled, so how long to wait before the cable goes is the user's setting
+  (``remove_after``): zero removes it in the run that sees no signal, None never does. While a
+  cable is kept, a finding lists the port, and the caller stores when the signal was first
+  missing (``CablePlan.no_signal``) and passes it back in the next run.
+- The wait applies to Disconnected ports only. A cable goes at once when the SLC reports
+  another device on the port (replaced), or the same device on another port (moved).
+- A port that is Identifying, Unidentified or Authenticating has something plugged in that
+  discovery hasn't named yet; its cable is left alone.
 - Create a cable only when the SLC reports an attached device that matches exactly one
   device by serial, or failing that exactly one by hostname, and that device has one clear
-  console port. The attached device reports its own hostname, so a hostname-only match
-  creates a cable only between two free ports; replacing or moving a cable takes a serial.
+  console port. The attached device reports its own hostname, so a hostname-only match never
+  replaces another device's cable. It moves the device's own cable only from a Disconnected
+  port to a free one, and only when the two serials don't contradict each other.
 - Callers limit the candidate devices to the sync's own scope (the SLCs' sites or locations,
   and what the sync user may change), so a reported serial or hostname can't reach a device
   outside it.
@@ -37,8 +44,10 @@ same decision code with their own snapshots.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Hashable, Iterable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 
 DISCONNECTED = "disconnected"
 CONSOLE_NAMES = ("console", "con0", "con 0", "serial console")
@@ -55,6 +64,8 @@ class ObservedPort:
     serial: str = ""
     hostname: str = ""
     label: str = ""  # human-readable "SLC Port-03", for findings and journal text
+    # When an earlier run first saw this port cabled with no signal, None if it didn't.
+    no_signal_since: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +95,7 @@ class Delete:
     port: Hashable  # console server port whose cable goes
     reason: str  # "disconnected", "replaced" or "moved"
     label: str = ""
+    since: datetime | None = None  # "disconnected" after a wait: when the signal went
 
 
 @dataclass(frozen=True)
@@ -120,9 +132,33 @@ class CablePlan:
     findings: list[CableFinding] = field(default_factory=list)
     drift: list[Drift] = field(default_factory=list)
     unchanged: int = 0
+    # Disconnected ports that keep their cable -> when the signal was first missing. The caller
+    # stores these and forgets any other observed port's time.
+    no_signal: dict[Hashable, datetime] = field(default_factory=dict)
 
     def is_empty(self) -> bool:
         return not (self.deletes or self.creates)
+
+
+REMOVE_AFTER_HELP = "Use 0, never, or days, hours and minutes such as 2d, 4h, 15m or 1d 6h"
+_WAIT = re.compile(r"(?:(\d{1,6})d)?\s*(?:(\d{1,6})h)?\s*(?:(\d{1,6})m)?", re.ASCII)
+
+
+def parse_remove_after(value: object) -> timedelta | None:
+    """How long a Disconnected port keeps its cable: zero for "0", None for "never".
+
+    Raises ValueError for anything else that isn't days, hours and minutes in that order. A bare
+    number other than 0 is refused, because its unit would be a guess."""
+    text = str(value).strip().lower()
+    if text == "never":
+        return None
+    if text == "0":
+        return timedelta(0)
+    match = _WAIT.fullmatch(text)
+    if not match or not any(match.groups()):
+        raise ValueError(REMOVE_AFTER_HELP)
+    days, hours, minutes = (int(x or 0) for x in match.groups())
+    return timedelta(days=days, hours=hours, minutes=minutes)
 
 
 def _norm(value: str) -> str:
@@ -131,6 +167,15 @@ def _norm(value: str) -> str:
 
 def _unique(items: list) -> object | None:
     return items[0] if len(items) == 1 else None
+
+
+def _utc(when: datetime, wait: timedelta = timedelta(0)) -> str:
+    return (when.astimezone(UTC) + wait).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _serials_differ(o: ObservedPort, target: Target) -> bool:
+    reported, recorded = _norm(o.serial), _norm(target.serial)
+    return bool(reported and recorded and reported != recorded)
 
 
 def _console_port(target: Target) -> ConsolePortRef | None:
@@ -145,6 +190,8 @@ def plan_cables(
     observed: Iterable[ObservedPort],
     cables: dict[Hashable, Hashable | None],
     targets: Iterable[Target],
+    remove_after: timedelta | None = timedelta(0),
+    now: datetime | None = None,
 ) -> CablePlan:
     """Return the cable changes for one run.
 
@@ -152,7 +199,10 @@ def plan_cables(
     cables: console server port key -> the console port key at the far end of its cable,
         OTHER when the cable reaches something else, None or absent when uncabled.
     targets: candidate attached devices, with their console ports and where those are cabled.
+    remove_after: how long a Disconnected port keeps its cable (see ``parse_remove_after``).
+    now: the run's time, timezone-aware.
     """
+    now = now or datetime.now(UTC)
     observed = list(observed)
     managed = {o.port for o in observed}
     disconnected = {o.port for o in observed if not o.attached and _norm(o.state) == DISCONNECTED}
@@ -168,10 +218,10 @@ def plan_cables(
     deleting: set[Hashable] = set()
     claimed: dict[Hashable, str] = {}  # console port key -> observed label that claimed it
 
-    def delete(port, reason, label):
+    def delete(port, reason, label, since=None):
         if port not in deleting:
             deleting.add(port)
-            result.deletes.append(Delete(port, reason, label))
+            result.deletes.append(Delete(port, reason, label, since))
 
     # Ports that report a device go first, so a device that moved is settled before the
     # Disconnected port it left is visited.
@@ -193,9 +243,29 @@ def plan_cables(
         if not o.attached:
             if _norm(o.state) == DISCONNECTED and current is not None:
                 result.drift.append(Drift(o.port, o.label, "disconnected", "Disconnected"))
-                delete(o.port, "disconnected", o.label)
-            else:
-                result.unchanged += 1
+            # A device that moved was settled above, so its old port is already in `deleting`.
+            if o.port in deleting:
+                continue
+            if _norm(o.state) == DISCONNECTED and current is not None:
+                since = o.no_signal_since or now
+                if remove_after is not None and now - since >= remove_after:
+                    delete(o.port, "disconnected", o.label, since if remove_after else None)
+                    continue
+                result.no_signal[o.port] = since
+                then = (
+                    "Cable kept; delete it if it was pulled"
+                    if remove_after is None
+                    else f"The cable is removed at the first sync after {_utc(since, remove_after)}"
+                )
+                result.findings.append(
+                    CableFinding(
+                        "cabled_no_signal",
+                        o.label,
+                        f"No line signals since {_utc(since)}: the device is powered off or the "
+                        f"cable was pulled. {then}",
+                    )
+                )
+            result.unchanged += 1
             continue
         target, matched_on = _match(o, by_serial, by_name, result)
         if target is None:
@@ -251,14 +321,18 @@ def plan_cables(
             )
             result.unchanged += 1
             continue
-        if matched_on == "hostname" and (current is not None or cp.cabled_to is not None):
-            # A device can report any hostname it likes; only a serial match may remove cables.
+        if matched_on == "hostname" and (
+            current is not None or (cp.cabled_to is not None and _serials_differ(o, target))
+        ):
+            # A device can report any hostname it likes, so it never pushes another device's
+            # cable off a port, and a serial that says otherwise outranks the name.
             result.findings.append(
                 CableFinding(
                     "hostname_only_match",
                     o.label,
                     f"{target.name} matched on hostname only, and a cable would have to be "
-                    "removed; set its serial number in the source of truth to let the sync do it",
+                    "removed; correct its serial number in the source of truth to let the sync "
+                    "do it",
                 )
             )
             result.unchanged += 1

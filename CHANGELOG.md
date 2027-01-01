@@ -4,6 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+## [0.11.0] - 2027-01-01
+
 ### Added
 
 - **Remove cable after no signal for** on a Percepxion source sets how long **Manage console cables** keeps a cable after its port loses signal: `0`, `never`, or days, hours and minutes such as `2d`, `4h`, `15m` or `1d 6h`. A device that is powered off looks the same to the console server as a cable that was pulled, so a wait keeps cables through maintenance and power cuts. The default, `0`, removes the cable at the next sync, as before. While a cable is kept, a **Cabled, no signal** finding gives the port and the time. Run the database migration when you upgrade.
@@ -171,7 +173,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 ### Added
 - First release. NetBox plugin that keeps NetBox current with the Lantronix SLC 9000, SLC 8000 and EMG console servers managed by Percepxion: devices, console server ports, port labels and attached-device facts.
 
-[Unreleased]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.2...HEAD
+[Unreleased]: https://github.com/Lantronix/netbox-lantronix/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/Lantronix/netbox-lantronix/compare/v0.9.0...v0.10.0

@@ -6,7 +6,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ### Fixed
 
-- A sync or change watch cut off by a host restart stayed **Running** in NetBox for good. Its schedule stopped, and after an interrupted sync every later sync of that source failed with "Another sync for this source is running". NetBox now marks such a run as **Errored** and goes on with the schedule, within about 10 minutes of the workers noticing it. A new system job, **Percepxion interrupted run check**, does this; **Sync now** and saving the source do it at once.
+- A sync or change watch cut off by a host restart stayed **Running** in NetBox for good. Its schedule stopped, and after an interrupted sync every later sync of that source failed with "Another sync for this source is running". NetBox now marks such a run as **Errored** and goes on with the schedule, within about 10 minutes of the workers noticing it. A new system job, **Percepxion interrupted run check**, does this; **Sync now** and saving the source do it at once. A schedule goes on only if the user who set it may still sync the source.
+- When a user without the sync permission saved a source while its sync or change watch was running, the schedule went on. That run is now the last one.
 
 ## [0.11.0] - 2027-01-01
 

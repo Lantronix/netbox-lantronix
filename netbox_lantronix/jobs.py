@@ -33,6 +33,7 @@ BACKOFF_MIN = 30
 FOCUS_DELAY = 5  # seconds: requests arriving together join one focused sync
 REQUEUE_DELAY = 15  # seconds: a focused sync that found another sync running tries again
 WATCH_CACHE_TTL = 24 * 60 * 60
+SYNC_PERM = "netbox_lantronix.sync_percepxionsource"
 INTERRUPTED_CHECK = 10  # minutes
 NO_TASK_GRACE = timedelta(hours=1)
 
@@ -106,14 +107,30 @@ def end_interrupted(runner, source):
 
 
 def resume_interrupted(source):
-    """End interrupted runs, and go on with the schedule of the periodic ones."""
+    """End interrupted runs, and go on with the schedule of the periodic ones, if the user who
+    set it may still sync the source."""
     for runner, interval, start in (
         (SyncJob, source.sync_interval, schedule),
         (WatchJob, source.watch_interval, schedule_watch),
     ):
         periodic = [j for j in end_interrupted(runner, source) if j.interval]
-        if periodic and source.enabled and periodic[0].interval == interval:
-            start(source, user=periodic[0].user)
+        if not periodic or not source.enabled or periodic[0].interval != interval:
+            continue
+        user = periodic[0].user
+        if user and user.has_perm(SYNC_PERM, source):
+            start(source, user=user)
+        else:
+            worker_log.warning(
+                f"{runner.name} schedule for source '{source}' stopped after an interrupted run: "
+                "the user who set it can no longer sync this source. Save the source to restart it"
+            )
+
+
+def _stop_if_suspended(job):
+    """``suspend`` clears the interval of a run in progress. NetBox schedules the next run from
+    this job object, which still has it."""
+    if job.interval and type(job).objects.filter(pk=job.pk, interval__isnull=True).exists():
+        job.interval = None
 
 
 def sync_is_active(source) -> bool:
@@ -167,7 +184,10 @@ class SyncJob(JobRunner):
             self.job.interval = None
             self.logger.info("Schedule changed or duplicated; this periodic run stops its chain")
             return
-        self._guarded(manual)
+        try:
+            self._guarded(manual)
+        finally:
+            _stop_if_suspended(self.job)
 
     def _run_focused(self):
         """Sync only the console servers requested since the last focused run (events, the
@@ -428,6 +448,12 @@ class WatchJob(JobRunner):
         name = "Percepxion change watch"
 
     def run(self, *args, **kwargs):
+        try:
+            self._check()
+        finally:
+            _stop_if_suspended(self.job)
+
+    def _check(self):
         source = self.job.object
         if self.job.interval and _watch_superseded(source, self.job):
             self.job.interval = None
@@ -574,13 +600,17 @@ def _sync_user():
 def suspend(source):
     """Remove pending scheduled runs and watch checks; used when a user without the sync action
     saves a source."""
+    for runner in (SyncJob, WatchJob):
+        # Without an interval, a run in progress doesn't schedule the next one (_stop_if_suspended),
+        # and an interrupted one can't bring the schedule back.
+        runner.get_jobs(source).filter(status=JobStatusChoices.STATUS_RUNNING).update(interval=None)
     waiting_watch(source).delete()
     return waiting_periodic(source).delete()
 
 
 def apply_schedule_for(source, user):
     """Schedule if ``user`` may sync this source, else suspend. Returns True if scheduled."""
-    if user.has_perm("netbox_lantronix.sync_percepxionsource", source):
+    if user.has_perm(SYNC_PERM, source):
         schedule(source, user)
         schedule_watch(source, user)
         return True

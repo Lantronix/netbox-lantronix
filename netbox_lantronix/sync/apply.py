@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from collections import Counter
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -23,7 +23,14 @@ from ..models import (
     PortFacts,
     SyncFinding,
 )
-from ..percepxion.cabling import OTHER, ConsolePortRef, ObservedPort, Target, plan_cables
+from ..percepxion.cabling import (
+    OTHER,
+    ConsolePortRef,
+    ObservedPort,
+    Target,
+    parse_remove_after,
+    plan_cables,
+)
 from .planner import Finding, NbDevice, NbPort, Plan, SourceContext, port_name
 
 FINDINGS_KEEP_RUNS = 20
@@ -203,7 +210,7 @@ def apply_plan(plan: Plan, source, user) -> dict:
         counts["facts"]["updated"] = _apply_facts(plan, pk_by_pxid, now)
         _apply_link_details(plan, source, in_scope, now)
         if source.manage_cables:
-            counts["cables"] = _apply_cables(plan, pk_by_pxid, user)
+            counts["cables"] = _apply_cables(plan, source, pk_by_pxid, user, now)
     return counts
 
 
@@ -411,8 +418,13 @@ def build_cable_inputs(plan: Plan, pk_by_pxid, user):
         (c.device_id, c.name): c
         for c in ConsoleServerPort.objects.filter(
             device_id__in={pk for pk, _ in wanted}
-        ).select_related("device")
+        ).select_related("device", "cable")
     }
+    clocks = dict(
+        DeviceLink.objects.filter(device_id__in={pk for pk, _ in wanted}).values_list(
+            "device_id", "no_signal"
+        )
+    )
     observed, cables = [], {}
     for device_pk, p in wanted:
         csp = csps.get((device_pk, port_name(p.number)))
@@ -427,6 +439,7 @@ def build_cable_inputs(plan: Plan, pk_by_pxid, user):
                 serial=p.facts.get("serial", ""),
                 hostname=p.hostname,
                 label=f"{csp.device.name} {csp.name}",
+                no_signal_since=_no_signal_since(clocks.get(device_pk), csp),
             )
         )
         if csp.cable_id:
@@ -458,19 +471,47 @@ def build_cable_inputs(plan: Plan, pk_by_pxid, user):
     return observed, cables, targets
 
 
+def _no_signal_since(clock, csp):
+    """When a sync first saw this port cabled with no signal, or None. A cable drawn after
+    that gets its own full wait."""
+    raw = (clock or {}).get(str(csp.pk))
+    if not raw or not csp.cable_id:
+        return None
+    since = datetime.fromisoformat(raw)
+    return max(since, csp.cable.created) if csp.cable.created else since
+
+
+def _store_no_signal(observed, no_signal) -> None:
+    """Keep the no-signal times for the next run. Ports not observed this run keep theirs.
+    Bookkeeping: a queryset update writes no change record."""
+    seen = {}
+    for o in observed:
+        seen.setdefault(o.slc, set()).add(str(o.port))
+    times = {str(port): since.isoformat() for port, since in no_signal.items()}
+    for link in DeviceLink.objects.filter(device_id__in=list(seen)):
+        ports = seen[link.device_id]
+        clock = {k: v for k, v in link.no_signal.items() if k not in ports}
+        clock.update({k: v for k, v in times.items() if k in ports})
+        if clock != link.no_signal:
+            DeviceLink.objects.filter(pk=link.pk).update(no_signal=clock)
+
+
 def _journal(device, user, text) -> None:
     from extras.models import JournalEntry
 
     JournalEntry.objects.create(assigned_object=device, kind="info", comments=text, created_by=user)
 
 
-def _apply_cables(plan: Plan, pk_by_pxid, user) -> dict:
+def _apply_cables(plan: Plan, source, pk_by_pxid, user, now) -> dict:
     """Make console cables on synced SLC ports match what the SLCs report."""
     from dcim.models import Cable, ConsolePort, ConsoleServerPort
     from extras.models import Tag
 
     counts = {"created": 0, "deleted": 0, "unchanged": 0}
-    cable_plan = plan_cables(*build_cable_inputs(plan, pk_by_pxid, user))
+    observed, cables, targets = build_cable_inputs(plan, pk_by_pxid, user)
+    wait = parse_remove_after(source.cable_no_signal_after)
+    cable_plan = plan_cables(observed, cables, targets, remove_after=wait, now=now)
+    _store_no_signal(observed, cable_plan.no_signal)
     counts["unchanged"] = cable_plan.unchanged
     for f in cable_plan.findings:
         plan.findings.append(Finding(f.kind, f.label[:64], "", f.detail))
@@ -486,7 +527,8 @@ def _apply_cables(plan: Plan, pk_by_pxid, user) -> dict:
         cable.delete()
         counts["deleted"] += 1
         why = {
-            "disconnected": "the SLC reports the port Disconnected",
+            "disconnected": "the SLC reports the port Disconnected"
+            + (f", with no signal since {d.since:%Y-%m-%d %H:%M} UTC" if d.since else ""),
             "replaced": "the SLC reports a different device on the port",
             "moved": f"the device now reports on {d.label}",
         }.get(d.reason, d.reason)

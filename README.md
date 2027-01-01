@@ -25,7 +25,7 @@ The plugin never writes to Percepxion or to a console server. It reads from Perc
 | NetBox | 4.6.0 to 4.7.x (the plugin refuses to load on other versions) |
 | Python | 3.12 or later |
 | RQ worker | A running NetBox worker (`manage.py rqworker`). Scheduled and on-demand syncs run as NetBox background jobs. |
-| Percepxion | Percepxion cloud or on-premises, and a Percepxion user with the **tenant_user** role in the organization you sync. No administrator role is needed. |
+| Percepxion | Percepxion cloud or on-premises, and a Percepxion user with the **tenant_user** role in the organization you sync. No administrator role is needed. Telemetry must be on for each console server, or its port states aren't reported. |
 | Device types | Lantronix SLC and EMG device types, imported before the first sync. The definitions are in [`docker/device-types`](docker/device-types). |
 
 ### Compatibility
@@ -187,10 +187,20 @@ The plugin matches Percepxion devices to NetBox devices by its own link, then by
 
 Turn on **Manage console cables** on a source to make Percepxion the source of truth for console cables on that source's console server ports. Each sync compares what every console server reports per port with the cables in NetBox:
 
-- A port the console server reports **Disconnected** (no line signals) loses its cable. A port that is Identifying, Unidentified or Authenticating has something plugged in that discovery hasn't named yet, so its cable stays.
-- A port with an identified attached device gets a cable to that device's console port. The device is matched on serial number, then on hostname, only among devices in the console server's site that the sync user may change, and only when exactly one matches. The attached device reports its own hostname, so a hostname-only match fills free ports only; replacing or moving a cable takes a serial match. Its console port must be its only one, or the one named Console. A device that shows up on a different port is moved, but only once its old port reports Disconnected: the serial and hostname are the attached device's own claim, so a report alone never pulls a cable off a port that still has something plugged in.
+- A port the console server reports **Disconnected** (no line signals) loses its cable once the time in **Remove cable after no signal for** is up (see below). A port that is Identifying, Unidentified or Authenticating has something plugged in that discovery hasn't named yet, so its cable stays.
+- A port with an identified attached device gets a cable to that device's console port. The device is matched on serial number, then on hostname, only among devices in the console server's site that the sync user may change, and only when exactly one matches. The attached device reports its own hostname, so a hostname-only match never replaces another device's cable; that takes a serial match. It moves the device's own cable to a free port only when the serial numbers don't contradict each other. Its console port must be its only one, or the one named Console. A device that shows up on a different port is moved, but only once its old port reports Disconnected: the serial and hostname are the attached device's own claim, so a report alone never pulls a cable off a port that still has something plugged in.
 - The plugin never touches a cable that ends on something other than a console port (a patch panel), or a console port cabled outside the sync. Those become findings, as do attached devices that match no NetBox device.
 - Ports Percepxion returned no telemetry state for in this run are never changed.
+
+**Remove cable after no signal for** sets how long a cable stays in NetBox after its port loses signal. A device that is powered off looks the same to the console server as a cable that was pulled, so choose the wait that suits your site:
+
+| Value | What happens |
+|---|---|
+| `0` (default) | The cable is removed at the next sync. NetBox always shows what is connected now, and a device that is powered off has no cable until it is back. |
+| `15m`, `4h`, `2d`, `1d 6h` | The cable stays for that long. If the signal comes back first, nothing changes. |
+| `never` | The cable stays until you delete it, or the console server reports a different device on the port or the same device on another port. |
+
+The wait starts at the first sync that sees no signal, and the cable is removed at the first sync after it ends, so the schedule on the source sets how exact it is. While a cable is kept, a **Cabled, no signal** finding gives the port and the time. A device that moves to another port doesn't wait: once the new port identifies it, the same sync updates both ports.
 
 Created cables carry the tag `lantronix-discovered`. Every created or removed cable writes a journal entry on the attached device saying which port and why. It's off by default. The sync user also needs `dcim.view/add/delete_cable`.
 
@@ -259,7 +269,7 @@ To turn the read off, set `"read_port_config": False` on the endpoint. Every but
 
 ## Console coverage gate
 
-The plugin includes a NetBox script that reports, for the devices you choose, which ones have a ready console path: a console cable in NetBox to a port on a synced SLC, with that port in a ready state (Managed or Identified by default). Run it before a change, and stop the change when any device has no way back.
+The plugin includes a NetBox script that reports, for the devices you choose, which ones have a ready console path: a console cable in NetBox to a port on a synced SLC, with that port in a ready state (Managed or Identified by default). Those states come from serial discovery, which needs SLC 9000 firmware 9.8.0.0 or later. Run it before a change, and stop the change when any device has no way back.
 
 The `oob_coverage_gate` role in the [lantronix.oob](https://github.com/Lantronix/ansible-collection-oob) Ansible collection runs this script by name (`ConsoleCoverageGate`) and fails the play when a device isn't covered.
 
@@ -283,6 +293,7 @@ Each device in the report gets a reason when it isn't covered: `no_console_port`
 | Job fails with "was redirected" | The endpoint `url` answers with a redirect. Use the final address. |
 | Job fails with a login error | Credentials in the environment. After a rejected login, scheduled runs pause for at least 30 minutes. Fix the credentials, restart NetBox, then click **Sync now**; it retries at once only when the credentials changed. |
 | Job fails with a permission error | The sync user's object permissions don't cover the device or site named in the error |
+| Port states stay empty or cables don't change for a console server, and the job log says Percepxion has no port telemetry for it | Telemetry is off for that device, which is how Percepxion registers a new one. In Percepxion, open the device's **Telemetry** tab and turn on its port items. |
 | Device missing after a sync | **Findings**: ambiguous model, missing device type, name conflict or pending adoption |
 | PuTTY or ssh reports "connection refused" | Direct SSH access is off on that port of the console server (see [Open console](#open-console)) |
 

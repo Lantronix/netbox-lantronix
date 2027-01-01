@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .records import PxPort
+from .records import PxPort, steady_state
 
 _DP_INFO = re.compile(r"^telemetry/port:(\d+)/status_record/dp_info$")
 KEEP = frozenset(
@@ -79,13 +79,14 @@ def parse_port_states(raw: Any) -> dict[int, PxPortState]:
             and values.get("status", "").lower() != "disconnected"
         )
         number = int(match.group(1))
+        port_state = steady_state(values.get("status", ""))
         if not attached:
-            states[number] = PxPortState(number, values.get("status", ""), False)
+            states[number] = PxPortState(number, port_state, False)
             continue
         make, os_name = _split_type(values.get("md_type", ""))
         states[number] = PxPortState(
             number=number,
-            state=values.get("status", ""),
+            state=port_state,
             attached=True,
             make=make,
             os=os_name,

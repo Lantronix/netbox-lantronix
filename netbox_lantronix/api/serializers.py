@@ -34,6 +34,7 @@ class PercepxionSourceSerializer(NetBoxModelSerializer):
             "ssh_base_port",
             "percepxion_link",
             "manage_cables",
+            "cable_no_signal_after",
             "enabled",
             "backoff_until",
             "tags",

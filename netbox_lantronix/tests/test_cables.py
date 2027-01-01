@@ -1,5 +1,7 @@
 """Console cable management against a real NetBox database."""
 
+from datetime import timedelta
+
 from dcim.models import (
     Cable,
     ConsolePort,
@@ -9,9 +11,12 @@ from dcim.models import (
     DeviceType,
     Manufacturer,
 )
+from django.core.exceptions import ValidationError
 from django.test import TestCase
+from django.utils import timezone
 from extras.models import JournalEntry
 
+from ..models import DeviceLink
 from ..sync.apply import CABLE_TAG, apply_plan, build_context, build_snapshot
 from ..sync.planner import plan
 from .netbox_fixtures import TYPE_SLUG, make_world, px_device, px_port
@@ -147,3 +152,100 @@ class CableTest(TestCase):
         self.assertEqual(counts["cables"]["created"], 0)
         self.assertIsNone(self.peer(3))
         self.assertIn("attached_unmatched", [f.kind for f in p.findings])
+
+    def wait(self, text):
+        self.source.manage_cables = True
+        self.source.cable_no_signal_after = text
+        self.source.full_clean()
+        self.source.save()
+
+    def clock(self):
+        return DeviceLink.objects.get(device=self.slc).no_signal
+
+    def rewind(self, **ago):
+        """Pretend the no-signal times were stored this long ago, and the cables before that."""
+        link = DeviceLink.objects.get(device=self.slc)
+        times = {k: (timezone.now() - timedelta(**ago)).isoformat() for k in link.no_signal}
+        DeviceLink.objects.filter(pk=link.pk).update(no_signal=times)
+        Cable.objects.update(created=timezone.now() - timedelta(days=30))
+
+    def on(self):
+        return [px_port(1), px_port(2), px_port(3, hostname="edge-switch-01", **MANAGED)]
+
+    def off(self):
+        return [px_port(1), px_port(2), px_port(3, **gone())]
+
+    def test_zero_removes_the_cable_at_the_next_sync(self):
+        self.assertEqual(self.source.cable_no_signal_after, "0")
+        self.wait("0")
+        self.run_sync(self.on())
+        _, counts = self.run_sync(self.off())
+        self.assertEqual(counts["cables"]["deleted"], 1)
+        self.assertIsNone(self.peer(3))
+        self.assertEqual(self.clock(), {})
+
+    def test_a_wait_keeps_the_cable_until_the_time_is_up(self):
+        self.wait("2d")
+        self.run_sync(self.on())
+        cable_id = self.port(3).cable_id
+        p, counts = self.run_sync(self.off())
+        self.assertEqual((counts["cables"]["deleted"], self.port(3).cable_id), (0, cable_id))
+        self.assertIn("cabled_no_signal", [f.kind for f in p.findings])
+        first = self.clock()
+        self.assertEqual(list(first), [str(self.port(3).pk)])
+        self.run_sync(self.off())
+        self.assertEqual(self.clock(), first)  # the clock isn't restarted by a later sync
+        self.rewind(hours=47)
+        _, counts = self.run_sync(self.off())
+        self.assertEqual(counts["cables"]["deleted"], 0)
+        self.rewind(hours=49)
+        _, counts = self.run_sync(self.off())
+        self.assertEqual(counts["cables"]["deleted"], 1)
+        self.assertIsNone(self.peer(3))
+        self.assertEqual(self.clock(), {})
+        notes = JournalEntry.objects.filter(assigned_object_id=self.cisco.pk)
+        self.assertTrue(any("no signal since" in j.comments for j in notes))
+
+    def test_powering_back_on_keeps_the_cable_and_clears_the_clock(self):
+        self.wait("2d")
+        self.run_sync(self.on())
+        cable_id = self.port(3).cable_id
+        self.run_sync(self.off())
+        self.run_sync(self.on())
+        self.assertEqual((self.port(3).cable_id, self.clock()), (cable_id, {}))
+
+    def test_a_cable_drawn_after_the_signal_went_gets_a_full_wait(self):
+        self.wait("2d")
+        self.run_sync(self.on())
+        self.run_sync(self.off())
+        self.rewind(days=9)
+        self.port(3).cable.delete()
+        self.cable(3, self.firewall)
+        _, counts = self.run_sync(self.off())
+        self.assertEqual((counts["cables"]["deleted"], self.peer(3)), (0, "firewall-01"))
+
+    def test_a_move_updates_both_ports_at_once_whatever_the_wait(self):
+        self.wait("never")
+        self.run_sync(self.on())
+        moved = [px_port(1, hostname="edge-switch-01", **MANAGED), px_port(2), px_port(3, **gone())]
+        _, counts = self.run_sync(moved)
+        self.assertEqual((counts["cables"]["created"], counts["cables"]["deleted"]), (1, 1))
+        self.assertEqual((self.peer(1), self.peer(3)), ("edge-switch-01", None))
+
+    def test_ports_not_read_this_run_keep_their_clock(self):
+        self.wait("2d")
+        self.run_sync(self.on())
+        self.run_sync(self.off())
+        first = self.clock()
+        self.run_sync([px_port(1), px_port(2), px_port(3, state="Disconnected")])
+        self.assertEqual(self.clock(), first)
+
+    def test_the_setting_is_checked_and_stored_in_lower_case(self):
+        self.source.cable_no_signal_after = " 1D 6H "
+        self.source.full_clean()
+        self.assertEqual(self.source.cable_no_signal_after, "1d 6h")
+        for bad in ("15", "soon", ""):
+            self.source.cable_no_signal_after = bad
+            with self.assertRaises(ValidationError) as caught:
+                self.source.full_clean()
+            self.assertIn("cable_no_signal_after", caught.exception.message_dict)

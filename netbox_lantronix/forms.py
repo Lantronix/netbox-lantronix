@@ -29,6 +29,7 @@ class PercepxionSourceForm(NetBoxModelForm):
             "ssh_base_port",
             "percepxion_link",
             "manage_cables",
+            "cable_no_signal_after",
             name="Sync and console",
         ),
         FieldSet("tags", name="Tags"),
@@ -48,6 +49,7 @@ class PercepxionSourceForm(NetBoxModelForm):
             "ssh_base_port",
             "percepxion_link",
             "manage_cables",
+            "cable_no_signal_after",
             "tags",
         )
 

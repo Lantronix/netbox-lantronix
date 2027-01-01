@@ -10,6 +10,7 @@ from utilities.choices import ChoiceSet
 from utilities.querysets import RestrictedQuerySet
 
 from .endpoint_checks import organization_allowed, webhook_secrets
+from .percepxion.cabling import parse_remove_after
 
 
 class LinkStatusChoices(ChoiceSet):
@@ -53,6 +54,7 @@ class FindingKindChoices(ChoiceSet):
     DUPLICATE_ATTACHMENT = "duplicate_attachment"
     HOSTNAME_ONLY_MATCH = "hostname_only_match"
     STILL_REPORTED_ELSEWHERE = "still_reported_elsewhere"
+    CABLED_NO_SIGNAL = "cabled_no_signal"
 
     CHOICES = (
         (CONFLICT, "Conflict", "red"),
@@ -71,6 +73,7 @@ class FindingKindChoices(ChoiceSet):
         (DUPLICATE_ATTACHMENT, "Device reported on two ports", "red"),
         (HOSTNAME_ONLY_MATCH, "Matched on hostname only", "yellow"),
         (STILL_REPORTED_ELSEWHERE, "Old port not Disconnected", "yellow"),
+        (CABLED_NO_SIGNAL, "Cabled, no signal", "gray"),
     )
 
 
@@ -97,6 +100,14 @@ class PercepxionSource(JobsMixin, NetBoxModel):
         verbose_name="Manage console cables",
         help_text="Create and delete console cables on this source's SLC ports to match what "
         "each SLC reports. Percepxion becomes the source of truth for those cables.",
+    )
+    cable_no_signal_after = models.CharField(
+        max_length=32,
+        default="0",
+        verbose_name="Remove cable after no signal for",
+        help_text="How long a console cable stays in NetBox after its SLC port loses signal, "
+        "in days, hours and minutes: 2d, 4h, 15m or 1d 6h. 0 removes it at the next sync; never "
+        "keeps it. A device that is powered off looks the same as a cable that was pulled.",
     )
     watch_interval = models.PositiveIntegerField(
         default=0,
@@ -132,6 +143,11 @@ class PercepxionSource(JobsMixin, NetBoxModel):
             )
         if self.sync_interval and self.sync_interval < 5:
             raise ValidationError({"sync_interval": "Use 0 (off) or at least 5 minutes."})
+        try:
+            parse_remove_after(self.cable_no_signal_after)
+        except ValueError as exc:
+            raise ValidationError({"cable_no_signal_after": f"{exc}."}) from None
+        self.cable_no_signal_after = self.cable_no_signal_after.strip().lower()
         if self.watch_interval > 60:
             raise ValidationError({"watch_interval": "Use 0 (off) or 1 to 60 minutes."})
 
@@ -199,6 +215,9 @@ class DeviceLink(NetBoxModel):
         "Percepxion. 0: SSH to the port is off. Empty: not read; the source's base port is used.",
     )
     last_seen = models.DateTimeField(null=True, blank=True)
+    # Cable management's clock: SLC port primary key -> when a sync first saw that port cabled
+    # with no signal (ISO 8601).
+    no_signal = models.JSONField(default=dict, blank=True, editable=False)
 
     class Meta:
         ordering = ("source", "device")

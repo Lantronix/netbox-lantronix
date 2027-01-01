@@ -3,6 +3,8 @@
 import pytest
 
 from netbox_lantronix.percepxion.resolver import (
+    RULE_SLUGS,
+    SLC8000_SLUGS,
     SLC9000_SLUGS,
     SLC9000_TYPES,
     emg_sku,
@@ -83,7 +85,10 @@ def test_resolve_missing_usb_treated_as_zero():
     [
         ("SLC9032", "16", "0"),  # total mismatch
         ("SLC9099", "24", "0"),  # no such type
-        ("SLC80081201", "8", "0"),  # SLC 8000 not resolved
+        ("SLC80081201", "8", "0"),  # an order code, not a reported model
+        ("SLC8048", "32", "16"),  # no such SLC 8000 type
+        ("SLC8032", "16", "0"),  # total mismatch
+        ("SLC8032", "40", "0"),  # 8 more than the total: no such Ethernet module
         ("EMG851101", "8", "0"),
         (None, "16", "0"),
         ("SLC9016", "abc", "0"),
@@ -100,9 +105,27 @@ def test_resolve_no_match(model, rj45, usb):
     [
         ("EMG851101", "EMG851110S"),
         ("EMG851110", "EMG851110S"),
-        ("EMG852002", "EMG852020S"),
+        ("EMG852001", "EMG852010S"),
         ("EMG851000", "EMG851000S"),
+        # Wi-Fi and the dial-up modem are add-ons on an EMG 8500. 2 is Wi-Fi, never APAC LTE.
+        ("EMG851102", "EMG851100S"),
+        ("EMG851120", "EMG851100S"),
+        ("EMG851121", "EMG851110S"),
+        ("EMG851031", "EMG851010S"),
+        # The same modules in the other bay, and an Ethernet switch module.
+        ("EMG850110", "EMG851010S"),
+        ("EMG852110", "EMG851210S"),
+        ("EMG851310", "EMG851010S"),
         ("EMG751001", "EMG751001S"),
+        # Every EMG 7500 is a cellular model, also one that doesn't detect its modem.
+        ("EMG751000", "EMG751001S"),
+        ("EMG751100", "EMG751101S"),
+        ("EMG751200", "EMG751201S"),
+        ("EMG751020", "EMG751011S"),
+        ("EMG751101", "EMG751101S"),
+        ("EMG751201", "EMG751201S"),
+        ("EMG751021", "EMG751011S"),  # Wi-Fi and LTE
+        ("EMG752021", "EMG752011S"),
         ("EMG752011", "EMG752011S"),
         ("emg851101", "EMG851110S"),
     ],
@@ -111,7 +134,9 @@ def test_emg_sku(model, sku):
     assert emg_sku(model) == sku
 
 
-@pytest.mark.parametrize("model", ["SLC9016", "EMG8511", "EMG85110S", "", None, 851101])
+@pytest.mark.parametrize(
+    "model", ["SLC9016", "EMG8511", "EMG85110S", "EMG850001", "EMG859101", "", None, 851101]
+)
 def test_emg_sku_not_emg(model):
     assert emg_sku(model) is None
 
@@ -140,8 +165,10 @@ def test_parse_sysconfig(text):
     assert parse_sysconfig(text) == {
         "model": "SLC9016-16U-16E",
         "power": "AC",
+        "supplies": 2,
         "switch": "Installed/16 port",
         "io_modules": ["RJ45-16", "USB-16", "ETH-16"],
+        "nic": None,
     }
 
 
@@ -156,8 +183,10 @@ def test_parse_sysconfig_dc_and_no_switch():
     assert info == {
         "model": "SLC9016-16U",
         "power": "DC",
+        "supplies": 2,
         "switch": None,
         "io_modules": ["RJ45-16", "USB-16"],
+        "nic": None,
     }
     assert sku_from_sysconfig(info) == "lantronix-slc9016-16u-dc"
 
@@ -215,7 +244,8 @@ def test_parse_sysconfig_garbage(text):
 
 def test_parse_sysconfig_minimal_fields():
     info = parse_sysconfig("Model:  SLC9032")
-    assert info == {"model": "SLC9032", "power": None, "switch": None, "io_modules": []}
+    assert info["model"] == "SLC9032" and info["io_modules"] == []
+    assert {info[key] for key in ("power", "supplies", "switch", "nic")} == {None}
 
 
 def test_sysconfig_model_regex_is_linear_on_long_whitespace():
@@ -224,3 +254,81 @@ def test_sysconfig_model_regex_is_linear_on_long_whitespace():
     start = time.monotonic()
     parse_sysconfig("x" + " " * 60000 + "y")
     assert time.monotonic() - start < 1.0
+
+
+# -- SLC 8000 --------------------------------------------------------------------------
+
+
+def slc8000(model="SLC8032", power="AC, 2 power supplies", modules="RJ45-16, RJ45-16, ", nic="N/A"):
+    """The hardware part of a real SLC 8000's output, serial and MAC addresses zeroed."""
+    lines = [
+        "Hardware/Firmware Information",
+        "-----------------------------",
+        f"Model: {model:>27}      Power Supply: {power:>20}",
+        "Number of USB Ports:             2      Internal Modem:      Not Installed",
+        "S/N:                  000000000000      Eth1 HW Address: 00:00:00:00:00:00",
+        "Main Board Revision:                           080-542-R/330-298-R (Rev 2)",
+        f"I/O Module Type(s): {modules:>54}",
+    ]
+    if nic:
+        lines.append(f"NIC Board Type: {nic}" if nic == "N/A" else f"NIC Board Type: {nic:>58}")
+    return "\\n".join(lines) + "\\n"
+
+
+def test_slc8000_types():
+    # 42 order codes have serial ports; the Ethernet-only one has none and can't be reported.
+    assert len(SLC8000_SLUGS) == 42
+    assert RULE_SLUGS == SLC8000_SLUGS | SLC9000_SLUGS
+
+
+@pytest.mark.parametrize(
+    ("model", "rj45", "usb", "first", "count"),
+    [
+        ("SLC8008", "8", "0", "lantronix-slc80081201g", 5),
+        ("SLC8016", "16", "0", "lantronix-slc80161201g", 10),
+        ("SLC8016", "0", "16", "lantronix-slc81161201s", 6),
+        ("SLC8032", "32", "0", "lantronix-slc80321201g", 8),
+        ("SLC8032", "16", "16", "lantronix-slc82321201s", 2),
+        ("SLC8048", "0", "48", "lantronix-slc81482201s", 1),
+        # An Ethernet switch module's 16 connectors are counted as RJ45 ports.
+        ("SLC8016", "32", "0", "lantronix-slc80161201g", 10),
+        ("SLC8032", "32", "16", "lantronix-slc82321201s", 2),
+    ],
+)
+def test_resolve_slc8000(model, rj45, usb, first, count):
+    slugs = resolve_sku(model, rj45, usb)
+    assert (slugs[0], len(slugs)) == (first, count)
+
+
+@pytest.mark.parametrize(
+    ("fields", "slug"),
+    [
+        ({}, "lantronix-slc80322201s"),
+        ({"power": "AC, 1 power supply"}, "lantronix-slc80321201s"),
+        ({"power": "DC, 2 power supplies", "nic": "RJ45"}, "lantronix-slc80322401s"),
+        ({"nic": "SFP"}, "lantronix-slc80322211s"),
+        # A real unit with an Ethernet switch module next to its serial modules.
+        ({"modules": "RJ45-16, USB-16, ETH-16"}, "lantronix-slc82322201s"),
+        ({"model": "SLC8008", "modules": "RJ45-08, , "}, "lantronix-slc80082201s"),
+        ({"model": "SLC8048", "modules": "USB-16, USB-16, USB-16"}, "lantronix-slc81482201s"),
+        # Nothing is guessed.
+        ({"power": "unknown"}, None),
+        ({"nic": None}, None),
+        ({"nic": "QSFP"}, None),
+        ({"modules": "RJ45-16, , "}, None),
+        ({"modules": "unknown"}, None),
+        ({"model": "SLC8048", "modules": "RJ45-16, RJ45-16, USB-16"}, None),
+        ({"power": "AC, 1 power supply", "nic": "SFP"}, None),
+    ],
+)
+def test_sku_from_slc8000_sysconfig(fields, slug):
+    assert sku_from_sysconfig(parse_sysconfig(slc8000(**fields))) == slug
+
+
+def test_slc8000_taa_version():
+    info = parse_sysconfig(slc8000())
+    assert sku_from_sysconfig(info, taa=True) == "lantronix-slc80322201g"
+    only_standard = parse_sysconfig(slc8000(modules="RJ45-16, USB-16, "))
+    assert sku_from_sysconfig(only_standard, taa=True) == "lantronix-slc82322201s"
+    slc9000 = parse_sysconfig(SYSCONFIG_LITERAL)
+    assert sku_from_sysconfig(slc9000, taa=True) == "lantronix-slc9016-16u-16e"

@@ -351,6 +351,7 @@ class SyncJob(JobRunner):
                 source.organization_id,
                 self.logger,
                 ask=focus is None and cfg.get("identify_models", True),
+                taa=cfg.get("taa_models", False),
             )
             args = (build_context(source), px_devices, px_ports, nb_devices, nb_ports, reader)
             plan = make_plan(*args, reader.hint)

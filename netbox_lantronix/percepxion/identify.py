@@ -1,11 +1,12 @@
 # Shared code: this file is the same in netbox-lantronix and nautobot-app-ssot-lantronix.
 # scripts/check_shared.py fails CI when the copies differ, so change both.
-"""Find an SLC 9000's exact model when Percepxion's own data fits several.
+"""Find an SLC's exact model when Percepxion's own data fits several.
 
-Percepxion reports an SLC 9000 as its serial port count, so units that differ only in their
-Ethernet switch module or power supply look the same. The unit's ``show sysconfig`` output has
-the orderable model. ``SysconfigReader`` uses output Percepxion already holds and, for units
-that have none, asks Percepxion to run the command once and waits a short time for the answer.
+Percepxion reports an SLC as its serial port count, so units that differ only in their power
+supply, an SLC 9000's Ethernet switch module or an SLC 8000's network ports look the same. The
+unit's ``show sysconfig`` output settles it. ``SysconfigReader`` uses output Percepxion already
+holds and, for units that have none, asks Percepxion to run the command once and waits a short
+time for the answer. An EMG's model number already names its modules, so it's never asked.
 
 The client can start no other command (``PercepxionClient.request_sysconfig``). A unit is asked
 only when nothing else settles its type, only while it's Connected, and at most once a day.
@@ -22,7 +23,7 @@ from .records import PxDevice, _to_timestamp
 from .resolver import parse_sysconfig, sku_from_sysconfig
 
 BATCH = 50  # units per Percepxion job
-WAIT_SECONDS = 90  # for all answers together; lab units took 25 to 50 seconds
+WAIT_SECONDS = 90  # for all answers together; lab units took 15 to 50 seconds
 POLL_SECONDS = 5
 ASK_AGAIN_SECONDS = 24 * 60 * 60
 OUTPUTS_TRIED = 3  # newest jobs looked at per unit: a newer one may have no output for it
@@ -40,10 +41,12 @@ class SysconfigReader:
         org: str | None,
         log,
         ask: bool = False,
+        taa: bool = False,
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
     ):
         self._client, self._org, self._log, self._ask = client, org, log, ask
+        self._taa = taa  # the SLC 8000 units are the TAA version, which nothing reports
         self._clock, self._sleep = clock, sleep
         self._jobs: dict[str, list[tuple[str, str, bool]]] | None = None
         self._search_failed = False
@@ -65,7 +68,7 @@ class SysconfigReader:
             for job_id, *_ in [j for j in jobs if j[2]][:OUTPUTS_TRIED]:
                 text = self._client.cli_output(job_id, device_id, self._org)
                 if text:
-                    self._answers[device_id] = sku_from_sysconfig(parse_sysconfig(text))
+                    self._answers[device_id] = sku_from_sysconfig(parse_sysconfig(text), self._taa)
                     return self._answers[device_id]
         except (PercepxionUnavailable, PartialData) as exc:
             # One unreadable result must not stop the sync: the model rules are next.

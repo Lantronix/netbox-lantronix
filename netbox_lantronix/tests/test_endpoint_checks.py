@@ -81,7 +81,8 @@ def test_read_port_config_bool_accepted(value):
 
 
 @pytest.mark.parametrize("value", [None, 0, "false"])
-def test_identify_models_must_be_a_bool(value):
-    with pytest.raises(ConfigError, match="'identify_models' must be True or False"):
-        validate_endpoints({"px": dict(GOOD["px"], identify_models=value)})
-    assert validate_endpoints({"px": dict(GOOD["px"], identify_models=False)}) == ["px"]
+@pytest.mark.parametrize("key", ["identify_models", "taa_models"])
+def test_model_settings_must_be_a_bool(key, value):
+    with pytest.raises(ConfigError, match=f"'{key}' must be True or False"):
+        validate_endpoints({"px": dict(GOOD["px"], **{key: value})})
+    assert validate_endpoints({"px": dict(GOOD["px"], **{key: False})}) == ["px"]

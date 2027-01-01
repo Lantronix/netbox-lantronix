@@ -138,7 +138,7 @@ def resolve_type(
 
     Order: device override, stored show sysconfig, source model rule, a single
     port-count match. EMG models map directly. ``sysconfig`` is called only when needed,
-    so Percepxion output is fetched for unresolved SLC 9000 creates only.
+    so Percepxion output is fetched for unresolved SLC creates only.
     """
     if dev.device_id in ctx.overrides:
         return ctx.overrides[dev.device_id], "override", []

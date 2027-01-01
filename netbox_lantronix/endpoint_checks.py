@@ -11,6 +11,7 @@ OPTIONAL_KEYS = (
     "organizations",
     "read_port_config",
     "identify_models",
+    "taa_models",
     "webhook_secrets",
 )
 
@@ -34,7 +35,7 @@ def validate_endpoints(endpoints):
         # None, 0 or "" would turn certificate checks off as surely as False, without the warning.
         if not isinstance(settings.get("verify", True), bool):
             raise ConfigError(f"netbox_lantronix: endpoint '{name}' 'verify' must be True or False")
-        for key in ("read_port_config", "identify_models"):
+        for key in ("read_port_config", "identify_models", "taa_models"):
             if not isinstance(settings.get(key, True), bool):
                 raise ConfigError(
                     f"netbox_lantronix: endpoint '{name}' '{key}' must be True or False"

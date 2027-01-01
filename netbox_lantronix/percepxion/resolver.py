@@ -1,6 +1,6 @@
 # Shared code: this file is the same in netbox-lantronix and nautobot-app-ssot-lantronix.
 # scripts/check_shared.py fails CI when the copies differ, so change both.
-"""Map Percepxion device data to Lantronix NetBox device-type slugs.
+"""Map Percepxion device data to Lantronix device-type slugs.
 
 Pure functions: no NetBox, Django or network access.
 
@@ -20,8 +20,26 @@ count (RJ45 + USB), so an SLC9016-16U-16E reports SLC9032. Neither the switch
 module nor the power supply type is reported, so one signature matches 2 to 6
 types (research R7).
 
-SLC 8000 is not resolved here: the reference playbook has no SLC 8000 rule
-(its default rule only appends ``S``), so ``resolve_sku`` returns ``[]`` for it.
+SLC 8000 order codes
+--------------------
+``SLC8 L NN P S E 1 V``: layout L (0 RJ45, 1 USB, 2 half RJ45 and half USB), NN serial ports,
+P power supplies (1 or 2), S supply type (2 AC, 4 DC), E network ports (0 copper, 1 SFP) and
+V version (S standard, G TAA). Percepxion reports ``SLC80NN`` and counts the RJ45 connectors of
+an Ethernet switch module as RJ45 ports, so the two counts together can exceed NN. That module
+is an add-on without an order code of its own and doesn't change the device type.
+
+``show sysconfig`` has the supplies and the network ports. TAA isn't reported anywhere: the
+hardware is the same, so the caller says which version to use.
+
+EMG model numbers
+-----------------
+``EMG85 AB XY``: A and B are the I/O bays (0 empty, 1 RJ45, 2 USB, 3 Ethernet switch), X and Y
+the connectivity bays (0 empty, 1 LTE, 2 Wi-Fi, 3 dial-up modem). EMG 7500 is the same with
+Wi-Fi in X and LTE in Y. The unit builds the number from the modules it finds, so ``show
+sysconfig`` adds nothing. In an EMG 8500 *order code* the connectivity digits mean something
+else: 10 is LTE and 20 is LTE for APAC, which the unit reports like any other LTE module.
+Cellular is optional on an EMG 8500 and built into every EMG 7500, whose model number still ends
+in 0 when the unit doesn't detect its modem.
 """
 
 from __future__ import annotations
@@ -52,9 +70,35 @@ for _stem, _counts in SLC9000_STEMS.items():
 
 SLC9000_SLUGS: frozenset[str] = frozenset(SLUG_PREFIX + sku.lower() for sku in SLC9000_TYPES)
 
+# SLC 8000 order codes without the S or G, and the ones that also come as G (TAA).
+SLC8000_STEMS: tuple[str, ...] = (
+    *("SLC80081201", "SLC80082201", "SLC80082211"),
+    *("SLC80161201", "SLC80161211", "SLC80162201", "SLC80162211", "SLC80162401", "SLC80162411"),
+    *("SLC80321201", "SLC80322201", "SLC80322211", "SLC80322401"),
+    *("SLC80481201", "SLC80482201", "SLC80482211", "SLC80482401", "SLC80482411"),
+    *("SLC81161201", "SLC81161211", "SLC81162201", "SLC81162211", "SLC81162401", "SLC81162411"),
+    *("SLC81322201", "SLC81482201", "SLC82321201", "SLC82322201"),
+)
+SLC8000_TAA: frozenset[str] = frozenset(
+    (
+        *("SLC80081201", "SLC80082201"),
+        *("SLC80161201", "SLC80162201", "SLC80162211", "SLC80162401"),
+        *("SLC80321201", "SLC80322201", "SLC80322211", "SLC80322401"),
+        *("SLC80481201", "SLC80482201", "SLC80482211", "SLC80482401"),
+    )
+)
+SLC8000_SLUGS: frozenset[str] = frozenset(
+    SLUG_PREFIX + f"{stem}{version}".lower()
+    for stem in SLC8000_STEMS
+    for version in ("S", "G")
+    if version == "S" or stem in SLC8000_TAA
+)
+# The device types a model rule may name.
+RULE_SLUGS: frozenset[str] = SLC9000_SLUGS | SLC8000_SLUGS
+
 _SLC9000_MODEL = re.compile(r"^SLC90(\d{2})$")
-_EMG85_MODEL = re.compile(r"^EMG85(\d{2})(\d{2})$")
-_EMG75_MODEL = re.compile(r"^EMG75\d{4}$")
+_SLC8000_MODEL = re.compile(r"^SLC80(\d{2})$")
+_EMG_MODEL = re.compile(r"^EMG(75|85)([0-3]{2})([0-3]{2})$")
 _PORT_NAME = re.compile(r"^Port-(\d{1,2})$", re.IGNORECASE)
 _SAFE_MODEL = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
@@ -75,19 +119,38 @@ def _count(value: object) -> int | None:
     return None
 
 
-def resolve_sku(model: object, rj45: object, usb: object) -> list[str]:
-    """Return the sorted candidate SLC 9000 slugs for a Percepxion signature.
+def _slc8000_ports(stem: str) -> tuple[int, int]:
+    """(RJ45, USB) serial ports of an SLC 8000 order code."""
+    layout, total = stem[4], int(stem[5:7])
+    return {"0": (total, 0), "1": (0, total), "2": (total // 2, total // 2)}[layout]
 
-    ``model`` is the Percepxion ``model`` attribute (SLC90NN, NN = total serial
-    ports); ``rj45`` and ``usb`` are ``num_rj45_ports`` and ``num_usb_ports``.
-    Returns ``[]`` when nothing matches, including SLC 8000 and EMG models.
+
+def resolve_sku(model: object, rj45: object, usb: object) -> list[str]:
+    """Return the sorted candidate SLC slugs for a Percepxion signature.
+
+    ``model`` is the Percepxion ``model`` attribute (SLC90NN or SLC80NN, NN = total
+    serial ports); ``rj45`` and ``usb`` are ``num_rj45_ports`` and ``num_usb_ports``.
+    Returns ``[]`` when nothing matches, including EMG models (see ``emg_sku``).
     """
     if not isinstance(model, str):
         return []
-    match = _SLC9000_MODEL.match(model.strip().upper())
+    model = model.strip().upper()
     rj45_n = _count(rj45)
     usb_n = _count(usb) if usb not in (None, "") else 0
-    if match is None or rj45_n is None or usb_n is None:
+    if rj45_n is None or usb_n is None:
+        return []
+    match = _SLC8000_MODEL.match(model)
+    if match:
+        total = int(match.group(1))
+        if rj45_n + usb_n not in (total, total + 16):  # + 16: an Ethernet switch module
+            return []
+        return sorted(
+            slug
+            for slug in SLC8000_SLUGS
+            if _slc8000_ports(slug.removeprefix(SLUG_PREFIX)) == (total - usb_n, usb_n)
+        )
+    match = _SLC9000_MODEL.match(model)
+    if match is None:
         return []
     if int(match.group(1)) != rj45_n + usb_n:
         return []
@@ -99,22 +162,26 @@ def resolve_sku(model: object, rj45: object, usb: object) -> list[str]:
 def emg_sku(model: object) -> str | None:
     """Return the orderable EMG SKU for a Percepxion hardware model.
 
-    EMG 8500: keep the two I/O digits, sort the two connectivity digits
-    descending (the hardware model records which bay holds the radio, the SKU
-    always lists it first), append ``S``: EMG851101 -> EMG851110S.
-    EMG 7500: the model plus ``S``: EMG751001 -> EMG751001S.
-    Anything else returns None.
+    The model says which bay holds each module; the order code only says what's installed, with
+    RJ45 before USB. Modules sold only as add-ons (Ethernet switch, dial-up modem and, on an
+    EMG 8500, Wi-Fi) don't change it.
+    EMG 8500: EMG851101 and EMG851121 -> EMG851110S. EMG 7500, always a cellular model:
+    EMG751001 and EMG751000 -> EMG751001S, and with Wi-Fi EMG751021 -> EMG751011S. Anything
+    else returns None.
     """
     if not isinstance(model, str):
         return None
-    value = model.strip().upper()
-    match = _EMG85_MODEL.match(value)
-    if match:
-        io_digits, conn_digits = match.groups()
-        return "EMG85" + io_digits + "".join(sorted(conn_digits, reverse=True)) + "S"
-    if _EMG75_MODEL.match(value):
-        return value + "S"
-    return None
+    match = _EMG_MODEL.match(model.strip().upper())
+    if match is None:
+        return None
+    family, io_digits, conn = match.groups()
+    io = "".join(sorted(d for d in io_digits if d in "12")).ljust(2, "0")
+    if io == "00":
+        return None
+    if family == "85":
+        return f"EMG85{io}{'10' if '1' in conn else '00'}S"
+    # An order code's 1 in the first place is Wi-Fi, which the unit reports as 2.
+    return f"EMG75{io}{'1' if conn[0] in '12' else '0'}1S"
 
 
 def is_default_port_name(name: object, number: object) -> bool:
@@ -137,6 +204,8 @@ _SYS_MODEL = re.compile(r"(?m)(?:^[ \t]*|[ \t]{2})Model:[ \t]+(\S+)")
 _SYS_POWER = re.compile(r"(?m)Power Supply:[ \t]+(.+?)" + _FIELD_END)
 _SYS_SWITCH = re.compile(r"(?m)Ethernet Switch:[ \t]+(.+?)" + _FIELD_END)
 _SYS_MODULES = re.compile(r"(?m)I/O Module Type\(s\):[ \t]+(.+?)" + _FIELD_END)
+_SYS_NIC = re.compile(r"(?m)NIC Board Type:[ \t]+(.+?)" + _FIELD_END)
+_SYS_SUPPLIES = re.compile(r"\b([12]) power suppl")
 _MAX_SYSCONFIG = 65536
 
 
@@ -144,9 +213,11 @@ def parse_sysconfig(text: object) -> dict | None:
     """Parse stored ``show sysconfig`` output.
 
     Handles the literal ``\\n`` sequences Percepxion stores in place of
-    newlines. Returns ``{model, power, switch, io_modules}`` or None when there
-    is no usable ``Model:`` line. ``power`` is "AC", "DC" or None; ``switch`` is
-    the reported value (e.g. "Installed/16 port") or None when not installed.
+    newlines. Returns ``{model, power, supplies, switch, io_modules, nic}`` or None
+    when there is no usable ``Model:`` line. ``power`` is "AC", "DC" or None;
+    ``supplies`` is how many are fitted, or None; ``switch`` is the reported value
+    (e.g. "Installed/16 port") or None when not installed; ``nic`` is the SLC 8000
+    network board ("SFP", "RJ45", or "N/A" for a board without an ID), or None.
     """
     if not isinstance(text, str) or not text:
         return None
@@ -156,9 +227,11 @@ def parse_sysconfig(text: object) -> dict | None:
     if model_match is None or not _SAFE_MODEL.match(model_match.group(1)):
         return None
 
-    power = None
+    power = supplies = None
     power_match = _SYS_POWER.search(text)
     if power_match:
+        supplies_match = _SYS_SUPPLIES.search(power_match.group(1))
+        supplies = int(supplies_match.group(1)) if supplies_match else None
         first = re.split(r"[\s,]", power_match.group(1).strip(), maxsplit=1)[0].upper()
         if first in ("AC", "DC"):
             power = first
@@ -176,19 +249,49 @@ def parse_sysconfig(text: object) -> dict | None:
         io_modules = [
             part.strip()
             for part in modules_match.group(1).split(",")
-            if part.strip() and part.strip().lower() not in ("none", "not installed")
+            if part.strip() and part.strip().lower() not in ("none", "not installed", "n/a")
         ]
+
+    nic_match = _SYS_NIC.search(text)
 
     return {
         "model": model_match.group(1),
         "power": power,
+        "supplies": supplies,
         "switch": switch,
         "io_modules": io_modules,
+        "nic": nic_match.group(1).strip().upper() if nic_match else None,
     }
 
 
-def sku_from_sysconfig(info: object) -> str | None:
-    """Return the SLC 9000 slug for parsed sysconfig, or None if not a library type."""
+def _slc8000_slug(total: int, info: dict, taa: bool) -> str | None:
+    """The SLC 8000 slug for parsed sysconfig. Anything unreadable settles nothing."""
+    ports = {"RJ45": 0, "USB": 0, "ETH": 0}
+    for module in info.get("io_modules") or []:
+        kind, _, count = module.upper().partition("-")
+        if kind not in ports or not count.isdigit():
+            return None
+        ports[kind] += int(count)
+    supply = {"AC": "2", "DC": "4"}.get(info.get("power"))
+    supplies = info.get("supplies")
+    # A network board with SFP ports has to say so to work. One without an ID is copper.
+    network = {"SFP": "1", "RJ45": "0", "N/A": "0", "NONE": "0"}.get(info.get("nic"))
+    if ports["RJ45"] + ports["USB"] != total or not (supply and supplies and network):
+        return None
+    for stem in SLC8000_STEMS:
+        if (
+            _slc8000_ports(stem) == (ports["RJ45"], ports["USB"])
+            and stem[7:10] == f"{supplies}{supply}{network}"
+        ):
+            return slug_for(stem + ("G" if taa and stem in SLC8000_TAA else "S"))
+    return None
+
+
+def sku_from_sysconfig(info: object, taa: bool = False) -> str | None:
+    """Return the SLC slug for parsed sysconfig, or None if not a library type.
+
+    ``taa`` picks the TAA version of an SLC 8000 that comes in both.
+    """
     if not isinstance(info, dict):
         return None
     model = info.get("model")
@@ -199,6 +302,9 @@ def sku_from_sysconfig(info: object) -> str | None:
         # Unknown power: don't guess. A wrong type is permanent, so fall back to rules.
         return None
     sku = model.upper()
+    slc8000 = _SLC8000_MODEL.match(sku)
+    if slc8000:
+        return _slc8000_slug(int(slc8000.group(1)), info, taa)
     if power == "DC" and not sku.endswith("-DC"):
         sku += "-DC"
     slug = slug_for(sku)

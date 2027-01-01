@@ -1,6 +1,6 @@
 # Shared code: this file is the same in netbox-lantronix and nautobot-app-ssot-lantronix.
 # scripts/check_shared.py fails CI when the copies differ, so change both.
-"""Reading and asking for an SLC 9000's exact model."""
+"""Reading and asking for an SLC's exact model."""
 
 import logging
 
@@ -56,8 +56,8 @@ class Px:
         self.now += seconds
 
 
-def reader(px, ask=True):
-    return SysconfigReader(px, "o", log, ask=ask, clock=lambda: px.now, sleep=px.sleep)
+def reader(px, ask=True, taa=False):
+    return SysconfigReader(px, "o", log, ask=ask, taa=taa, clock=lambda: px.now, sleep=px.sleep)
 
 
 def test_stored_output_is_used_without_asking():
@@ -165,3 +165,17 @@ def test_unresolved_units_are_read_once_per_run():
     r = reader(px)
     r("A"), r("A")
     assert px.reads == 1
+
+
+@pytest.mark.parametrize(
+    ("taa", "slug"), [(False, "lantronix-slc80322201s"), (True, "lantronix-slc80322201g")]
+)
+def test_an_slc8000_is_asked_like_an_slc9000(taa, slug):
+    answer = (
+        "Model: SLC8032   Power Supply: AC, 2 power supplies\\n"
+        "I/O Module Type(s): RJ45-16, RJ45-16, \\nNIC Board Type: N/A\\n"
+    )
+    px = Px(answers={"A": answer})
+    r = reader(px, taa=taa)
+    assert r("A") is None and r.ask([unit()]) is True
+    assert r("A") == slug

@@ -132,6 +132,7 @@ PLUGINS_CONFIG = {
                 # "proxy": "http://proxy.example.com:3128",
                 # "read_port_config": False,         # don't read each port's SSH port (see Open console)
                 # "identify_models": False,          # don't run show sysconfig (see Device models)
+                # "taa_models": True,                # your SLC 8000 units are the TAA version
                 # "webhook_secrets": [os.environ["PERCEPXION_WEBHOOK_SECRET"]],  # turns on the events URL
             },
         },
@@ -158,6 +159,7 @@ PLUGINS_CONFIG = {
 - `verify` must be `True` or `False`; any other value stops the plugin at startup. Turning it off shows a warning on every source that uses the endpoint.
 - `read_port_config` must be `True` or `False`. It is on by default: see [Open console](#open-console).
 - `identify_models` must be `True` or `False`. It is on by default: see [Device models](#device-models).
+- `taa_models` must be `True` or `False`. It is off by default: see [Device models](#device-models).
 - `webhook_secrets` is a list of signing secrets, each at least 32 characters, or one comma-separated string. Set it to turn on the events URL for sources on this endpoint; see [Syncing on change](#syncing-on-change). List two while rotating a secret.
 - The plugin never follows HTTP redirects from the endpoint. Set `url` to the address that answers directly.
 - Endpoint changes take effect after a NetBox restart.
@@ -173,19 +175,21 @@ To keep NetBox current between scheduled syncs, see [Syncing on change](#syncing
 
 ### Device models
 
-Percepxion reports an SLC 9000's model as its total number of serial ports and doesn't report the Ethernet switch module or the power supply type. Several SLC 9000 SKUs therefore look the same in Percepxion. The plugin picks the device type in this order:
+Percepxion reports an SLC's model as its total number of serial ports. It doesn't report the power supplies, an SLC 9000's Ethernet switch module or whether an SLC 8000 has copper or SFP network ports. Several SLC 9000 and SLC 8000 SKUs therefore look the same in Percepxion. The plugin picks the device type in this order:
 
 1. **Type override** for that device, if you set one
-2. **`show sysconfig` output** stored in Percepxion, which names the exact model and power supply type
+2. **`show sysconfig` output** stored in Percepxion, which has the exact model of an SLC 9000, and the power supplies, modules and network ports of an SLC 8000
 3. **Model rule** on the source, matching Percepxion model plus RJ45 and USB port counts to one device type, for fleets that buy one variant
 4. A **single device type** that matches the port counts
-5. **Asking the unit**: when none of these settles an SLC 9000, a full sync has Percepxion run `show sysconfig` on it, waits up to 90 seconds and creates the device in the same run. An answer that comes later is used by the next sync
+5. **Asking the unit**: when none of these settles an SLC, a full sync has Percepxion run `show sysconfig` on it, waits up to 90 seconds and creates the device in the same run. An answer that comes later is used by the next sync
 
 `show sysconfig` is a read-only command and the only one the plugin can start. It goes only to units that are Connected, not already in NetBox and not settled another way, at most once a day each, as one Percepxion job for all of them. The **tenant_user** role is enough. To turn it off, set `"identify_models": False` on the endpoint.
 
-SLC 8000 units aren't matched to a device type automatically, because Percepxion doesn't report their module layout. Add a device override for each one under **Lantronix > Percepxion > Device overrides**.
+An **SLC 8000** doesn't report whether it's the standard or the TAA version, which are the same hardware. The plugin uses the standard type (ending in S). Set `"taa_models": True` on the endpoint if you buy TAA units (ending in G), or add an override for a single one. An Ethernet switch module is an add-on and isn't part of the device type.
 
-When none of these settles it, for example while the unit is Disconnected, the device isn't created and an "ambiguous model" finding says what it's waiting for and lists the candidate types. **Create rule** and **Override** on the finding open forms with the Percepxion values filled in and the device type choices limited to those candidates. EMG units resolve from Percepxion data alone.
+An **EMG**'s model number in Percepxion already names its port and radio modules, so its type needs no command. The type is the order code the unit was sold under: Wi-Fi and the dial-up modem on an EMG 8500, and an Ethernet switch module on any EMG, are add-ons that don't change it. Every EMG 7500 is a cellular model, also when the unit doesn't detect its modem. An APAC LTE module is reported like any other LTE module, so add an override for an APAC unit, under **Lantronix > Percepxion > Device overrides**.
+
+When none of these settles it, for example while the unit is Disconnected, the device isn't created and an "ambiguous model" finding says what it's waiting for and lists the candidate types. **Create rule** and **Override** on the finding open forms with the Percepxion values filled in and the device type choices limited to those candidates. A combination of modules that isn't sold as one model, such as 32 RJ45 and 16 USB ports on an SLC 8000, has no device type and needs an override.
 
 ### What the plugin changes in NetBox
 
@@ -251,7 +255,7 @@ It takes signed Percepxion events (webhook-payload v1: HMAC-SHA256 over `<timest
 
 ## Direct SLC check
 
-Percepxion's view of a port can differ from the SLC's own, for example after an interruption in the SLC's connection to Percepxion. Where NetBox can reach an SLC over HTTPS, the change watch can read the SLC's port list from the SLC itself and compare it with Percepxion's. It's off until you add an **SLC check** for a console server (Lantronix > SLC checks), and it needs the [change watch](#syncing-on-change) on for the source.
+Percepxion's view of a port can differ from the SLC's own, for example after an interruption in the SLC's connection to Percepxion. Where NetBox can reach an SLC over HTTPS, the change watch can read the SLC's port list from the SLC itself and compare it with Percepxion's. This is for the SLC 9000: the SLC 8000 and EMG have no port list in their API. It's off until you add an **SLC check** for a console server (Lantronix > SLC checks), and it needs the [change watch](#syncing-on-change) on for the source.
 
 **The login.** The SLC has no read-only right. The least that can read ports is a local user with only the **Device Port Operations** (`do`) right and its data, listen and clear ports set to an unused port such as U1, so it can't open, watch or clear any device console. On each SLC's CLI:
 
@@ -261,7 +265,7 @@ set localusers add portcheck group default permissions do dataports U1 listenpor
 
 Set `networks` (required) to your SLCs' management networks: a check never connects, or sends the login, anywhere else, whatever an SLC's IP address is changed to. Loopback, link-local, multicast and reserved addresses are always refused. Set the same password on each SLC and put the login in `slc_login` (see [Configuration](#configuration)), read from the environment like the Percepxion password. It's never stored in the database. After each read the check reports, as a warning, any right or device port the SLC says the login has beyond that. It also warns 90 days after `password_changed`, or when it isn't set. Use a local SLC user: directory logins (TACACS+, RADIUS, LDAP) aren't supported for this check yet.
 
-**The certificate.** SLCs use self-signed certificates, so each check pins the SLC's certificate by SHA-256 fingerprint, and the comparison happens in the TLS handshake: no login is sent to an SLC whose certificate doesn't match. Paste the fingerprint into the check, with or without colons, from your own record of the certificate (for example `openssl x509 -noout -fingerprint -sha256 -in slc.pem`). If you leave it empty, the first check reads only the certificate the SLC offers, sends nothing else, and shows that fingerprint on the check; compare it with the SLC's before you pin it from **Edit**. A pin holds only for the address it was set for: the address the offered fingerprint was read from, or the SLC's address when you paste one in. If the SLC's address changes (its primary IP or its Percepxion management IP), the check sends no login, shows what the new address offers, and waits for you to pin again; editing an IP address is not enough to redirect the login. A replaced certificate stops the check the same way. **Pin the offered certificate** pins exactly the fingerprint shown on the page; if a later check recorded a different one, the form refuses and shows the new one.
+**The certificate.** SLCs use self-signed certificates, so each check pins the SLC's certificate by SHA-256 fingerprint, and the comparison happens in the TLS handshake: no login is sent to an SLC whose certificate doesn't match. Give each SLC a certificate of its own first: a fingerprint identifies one SLC only when no other SLC has that certificate, which isn't so for the one it ships with. Paste the fingerprint into the check, with or without colons, from your own record of the certificate (for example `openssl x509 -noout -fingerprint -sha256 -in slc.pem`). If you leave it empty, the first check reads only the certificate the SLC offers, sends nothing else, and shows that fingerprint on the check; compare it with the SLC's before you pin it from **Edit**. A pin holds only for the address it was set for: the address the offered fingerprint was read from, or the SLC's address when you paste one in. If the SLC's address changes (its primary IP or its Percepxion management IP), the check sends no login, shows what the new address offers, and waits for you to pin again; editing an IP address is not enough to redirect the login. A replaced certificate stops the check the same way. **Pin the offered certificate** pins exactly the fingerprint shown on the page; if a later check recorded a different one, the form refuses and shows the new one.
 
 **What a check does.** At most once per `interval_minutes`, right after the change watch's port search, for each SLC Percepxion shows connected: it signs in, reads `GET /api/v2/ports` once, signs out, and compares each port's discovery state, and, when both sides show the same attached state, the attached device's hostname. Up to four SLCs are read at a time; a 16-port SLC takes about 4 seconds. Its address is the device's primary IP, else the management IP Percepxion reports. Loopback and link-local addresses are refused. A port the SLC changed in the last two minutes isn't compared yet.
 

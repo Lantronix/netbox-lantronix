@@ -7,7 +7,7 @@ from unittest import mock
 from core.choices import JobStatusChoices
 from core.exceptions import JobFailed
 from core.models import Job, ObjectType
-from dcim.models import Device
+from dcim.models import Device, DeviceType
 from django.test import TestCase
 from django.utils import timezone
 
@@ -246,6 +246,32 @@ class SyncJobTest(TestCase):
             self.sync()
         self.assertEqual(FakeClient.asked, [])
         self.assertTrue(SyncFinding.objects.filter(kind="ambiguous_model").exists())
+
+    def test_a_connected_slc8000_is_asked_and_created_with_its_exact_type(self):
+        maker = DeviceType.objects.first().manufacturer
+        for sku in ("SLC80322201S", "SLC80322201G"):
+            slug = f"lantronix-{sku.lower()}"
+            DeviceType.objects.create(manufacturer=maker, model=sku, slug=slug)
+        unit = replace(px_device(), model="SLC8032", rj45_ports=32, usb_ports=0, status="Connected")
+        FakeClient.answer = (
+            "Model: SLC8032   Power Supply: AC, 2 power supplies\\n"
+            "I/O Module Type(s): RJ45-16, RJ45-16, \\nNIC Board Type: N/A\\n"
+        )
+        taa = {"percepxion-sandbox": {**ENDPOINTS["percepxion-sandbox"], "taa_models": True}}
+        for endpoints, slug in ((taa, "slc80322201g"), (ENDPOINTS, "slc80322201s")):
+            FakeClient.asked = []
+            with (
+                mock.patch(
+                    "netbox_lantronix.models.get_plugin_config",
+                    lambda p, k, e=endpoints: e if k == "endpoints" else None,
+                ),
+                mock.patch.object(FakeClient, "devices", [unit]),
+            ):
+                self.sync()
+            device = Device.objects.get(name=unit.name)
+            self.assertEqual(device.device_type.slug, f"lantronix-{slug}")
+            self.assertEqual(FakeClient.asked, [(["dev-0001"], ORG)])
+            device.delete()
 
     def test_other_organizations_devices_get_no_telemetry_call_and_no_name_in_findings(self):
         other = PxDevice(

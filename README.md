@@ -288,7 +288,7 @@ Each device in the report gets a reason when it isn't covered: `no_console_port`
 | Plugin doesn't load | NetBox log names the endpoint and missing key, or a NetBox version outside 4.6 to 4.7 |
 | Job stays queued | RQ worker not running |
 | Job shows **Failed** and you need the reason | The **Error** row under the source's last sync, the job's **Log** tab, or the `netbox_lantronix.sync` line in the worker log (`docker compose logs netbox-worker`) |
-| Job shows **Errored** with "The worker stopped during this run" | The NetBox worker or its host restarted during the run. The schedule goes on by itself; click **Sync now** to sync at once. |
+| Job shows **Errored** with "The worker stopped during this run" | The NetBox worker or its host restarted during the run. The schedule goes on by itself; click **Sync now** to sync at once. If the user who last saved the source may no longer sync it, the schedule stops: save the source again as a user with the `sync_percepxionsource` permission. |
 | Job fails with "isn't configured to sync this source's organization" | The source's organization ID isn't in the endpoint's `organizations` list |
 | Job fails with "not authorized (HTTP 403)" | The Percepxion account can log in but lacks access to that call. Check its role in the organization. This doesn't pause scheduled runs. |
 | Job fails with "was redirected" | The endpoint `url` answers with a redirect. Use the final address. |

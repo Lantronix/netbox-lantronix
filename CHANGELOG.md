@@ -4,6 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+## [0.11.1] - 2027-01-01
+
 ### Fixed
 
 - A sync or change watch cut off by a host restart stayed **Running** in NetBox for good. Its schedule stopped, and after an interrupted sync every later sync of that source failed with "Another sync for this source is running". NetBox now marks such a run as **Errored** and goes on with the schedule, within about 10 minutes of the workers noticing it. A new system job, **Percepxion interrupted run check**, does this; **Sync now** and saving the source do it at once. A schedule goes on only if the user who set it may still sync the source.
@@ -178,7 +180,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 ### Added
 - First release. NetBox plugin that keeps NetBox current with the Lantronix SLC 9000, SLC 8000 and EMG console servers managed by Percepxion: devices, console server ports, port labels and attached-device facts.
 
-[Unreleased]: https://github.com/Lantronix/netbox-lantronix/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/Lantronix/netbox-lantronix/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/Lantronix/netbox-lantronix/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.0...v0.10.1

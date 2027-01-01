@@ -163,3 +163,29 @@ class InterruptedRunTest(TestCase):
         self.check()
         self.assertEqual(self.status(dead), JobStatusChoices.STATUS_ERRORED)
         self.assertFalse(self.waiting(SyncJob).exists() or self.waiting(WatchJob).exists())
+
+    def test_suspending_during_a_run_stops_the_next_one(self):
+        for runner, step, interval in (
+            (SyncJob, "_read_and_plan", 60),
+            (WatchJob, "_check", 1),
+        ):
+            for suspended in (True, False):
+                with self.subTest(runner.name, suspended=suspended):
+                    job = self.job(runner, JobStatus.STARTED, interval, started=None)
+                    Job.objects.filter(pk=job.pk).update(
+                        status=JobStatusChoices.STATUS_PENDING, started=None
+                    )
+                    job.refresh_from_db()
+
+                    def work(*args, suspended=suspended, **kwargs):
+                        if suspended:
+                            jobs.suspend(self.source)
+                        raise JobFailed("done")
+
+                    with (
+                        mock.patch.object(runner, step, side_effect=work),
+                        mock.patch.object(runner, "enqueue") as enqueue,
+                    ):
+                        runner.handle(job)
+                    self.assertEqual(self.status(job), JobStatusChoices.STATUS_FAILED)
+                    self.assertEqual(enqueue.called, not suspended)

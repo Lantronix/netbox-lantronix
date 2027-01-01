@@ -126,6 +126,13 @@ def resume_interrupted(source):
             )
 
 
+def _stop_if_suspended(job):
+    """``suspend`` clears the interval of a run in progress. NetBox schedules the next run from
+    this job object, which still has it."""
+    if job.interval and type(job).objects.filter(pk=job.pk, interval__isnull=True).exists():
+        job.interval = None
+
+
 def sync_is_active(source) -> bool:
     """True if a run for this source is pending to start now or running (not a future schedule)."""
     resume_interrupted(source)
@@ -177,7 +184,10 @@ class SyncJob(JobRunner):
             self.job.interval = None
             self.logger.info("Schedule changed or duplicated; this periodic run stops its chain")
             return
-        self._guarded(manual)
+        try:
+            self._guarded(manual)
+        finally:
+            _stop_if_suspended(self.job)
 
     def _run_focused(self):
         """Sync only the console servers requested since the last focused run (events, the
@@ -438,6 +448,12 @@ class WatchJob(JobRunner):
         name = "Percepxion change watch"
 
     def run(self, *args, **kwargs):
+        try:
+            self._check()
+        finally:
+            _stop_if_suspended(self.job)
+
+    def _check(self):
         source = self.job.object
         if self.job.interval and _watch_superseded(source, self.job):
             self.job.interval = None
@@ -585,7 +601,8 @@ def suspend(source):
     """Remove pending scheduled runs and watch checks; used when a user without the sync action
     saves a source."""
     for runner in (SyncJob, WatchJob):
-        # Without an interval, a run that was interrupted can't bring the schedule back.
+        # Without an interval, a run in progress doesn't schedule the next one (_stop_if_suspended),
+        # and an interrupted one can't bring the schedule back.
         runner.get_jobs(source).filter(status=JobStatusChoices.STATUS_RUNNING).update(interval=None)
     waiting_watch(source).delete()
     return waiting_periodic(source).delete()

@@ -89,6 +89,12 @@ class SyncJob(JobRunner):
             except PercepxionUnavailable as exc:
                 name = clean_text(dev.name, 64)
                 self.logger.warning(f"Port state unavailable for {name}: {exc}")
+                continue
+            if not states[dev.device_id]:
+                self.logger.warning(
+                    f"Percepxion has no port telemetry for {clean_text(dev.name, 64)}, so its "
+                    "port states and cables aren't updated. Turn on telemetry for it in Percepxion"
+                )
         return [merge_state(p, states.get(p.device_id, {}).get(p.number)) for p in px_ports]
 
     def run(self, *args, manual=False, focus=False, **kwargs):

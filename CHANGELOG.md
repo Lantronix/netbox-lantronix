@@ -10,6 +10,7 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ### Fixed
 
+- The job log now warns when Percepxion has no port telemetry for a console server. Telemetry is off for a newly registered device, and the sync left its port states and cables unchanged without saying why.
 - A port the console server can't identify, which is normal for servers and PDUs, alternates between `Identifying` and `Unidentified` for as long as it stays cabled. Both are now stored as `Unidentified`, so it no longer fills the change log or makes the change watch sync the console server over and over.
 - A device matched on hostname only that moves to a free port is updated in one sync instead of two, when its serial number in NetBox doesn't contradict the one it reports.
 

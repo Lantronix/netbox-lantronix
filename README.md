@@ -25,7 +25,7 @@ The plugin never writes to Percepxion or to a console server. It reads from Perc
 | NetBox | 4.6.0 to 4.7.x (the plugin refuses to load on other versions) |
 | Python | 3.12 or later |
 | RQ worker | A running NetBox worker (`manage.py rqworker`). Scheduled and on-demand syncs run as NetBox background jobs. |
-| Percepxion | Percepxion cloud or on-premises, and a Percepxion user with the **tenant_user** role in the organization you sync. No administrator role is needed. |
+| Percepxion | Percepxion cloud or on-premises, and a Percepxion user with the **tenant_user** role in the organization you sync. No administrator role is needed. Telemetry must be on for each console server, or its port states aren't reported. |
 | Device types | Lantronix SLC and EMG device types, imported before the first sync. The definitions are in [`docker/device-types`](docker/device-types). |
 
 ### Compatibility
@@ -293,6 +293,7 @@ Each device in the report gets a reason when it isn't covered: `no_console_port`
 | Job fails with "was redirected" | The endpoint `url` answers with a redirect. Use the final address. |
 | Job fails with a login error | Credentials in the environment. After a rejected login, scheduled runs pause for at least 30 minutes. Fix the credentials, restart NetBox, then click **Sync now**; it retries at once only when the credentials changed. |
 | Job fails with a permission error | The sync user's object permissions don't cover the device or site named in the error |
+| Port states stay empty or cables don't change for a console server, and the job log says Percepxion has no port telemetry for it | Telemetry is off for that device, which is how Percepxion registers a new one. In Percepxion, open the device's **Telemetry** tab and turn on its port items. |
 | Device missing after a sync | **Findings**: ambiguous model, missing device type, name conflict or pending adoption |
 | PuTTY or ssh reports "connection refused" | Direct SSH access is off on that port of the console server (see [Open console](#open-console)) |
 

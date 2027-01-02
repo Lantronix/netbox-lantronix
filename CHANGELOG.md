@@ -4,6 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+## [0.12.0] - 2027-01-02
+
 ### Added
 
 - **Exact SLC 9000 and SLC 8000 models without model rules**: when a unit's model fits several device types, a full sync has Percepxion run `show sysconfig` on it and creates the device with its exact type in the same run. The ambiguous-model finding now says what it's waiting for. It's the only command the plugin can start, it changes nothing on the unit, and each unit is asked at most once a day. On by default; turn it off with the new `identify_models` setting on the endpoint.
@@ -200,7 +202,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 ### Added
 - First release. NetBox plugin that keeps NetBox current with the Lantronix SLC 9000, SLC 8000 and EMG console servers managed by Percepxion: devices, console server ports, port labels and attached-device facts.
 
-[Unreleased]: https://github.com/Lantronix/netbox-lantronix/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/Lantronix/netbox-lantronix/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/Lantronix/netbox-lantronix/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/Lantronix/netbox-lantronix/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/Lantronix/netbox-lantronix/compare/v0.10.1...v0.10.2

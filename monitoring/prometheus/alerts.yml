@@ -1,0 +1,95 @@
+# Alert rules for the Lantronix plugin metrics (netbox-lantronix and nautobot-app-ssot-lantronix).
+# Metric names follow the exporter-metrics v1 contract, plus the plugins' lantronix_* metrics.
+# Labels: severity (critical | warning | info) and oob_alert, a stable key for routing and
+# deduplication in Alertmanager or an ITSM tool. Tests: promtool test rules alerts.test.yml
+groups:
+  - name: lantronix-oob
+    rules:
+      - alert: OOBConsoleServerOffline
+        expr: (percepxion_device_up == 0) * on (device_id) group_left (model) percepxion_device_info{dev_type="ltrx_itm"}
+        for: 5m
+        labels: {severity: critical, oob_alert: slc-offline}
+        annotations:
+          summary: "Console server {{ $labels.device }} is not connected to Percepxion"
+          description: "{{ $labels.device }} ({{ $labels.model }}) has reported a status other than Connected for 5 minutes. Out-of-band access to every device cabled to it is unverified."
+
+      - alert: OOBManagedDeviceLost
+        expr: |
+          (percepxion_port_state{state="Managed"} == 0)
+            and on (device_id, port) (max_over_time(percepxion_port_state{state="Managed"}[30m]) == 1)
+            and on (device_id) percepxion_device_up == 1
+        for: 2m
+        labels: {severity: warning, oob_alert: port-left-managed}
+        annotations:
+          summary: "{{ $labels.device }} port {{ $labels.port }} is no longer Managed"
+          description: "The managed device on {{ $labels.device }} port {{ $labels.port }} left the Managed state in the last 30 minutes. Check the console cable or the device."
+
+      - alert: OOBPortNeedsAttention
+        expr: (percepxion_port_state{state=~"Error|Quarantine"} == 1) and on (device_id) percepxion_device_up == 1
+        for: 10m
+        labels: {severity: warning, oob_alert: port-error}
+        annotations:
+          summary: "{{ $labels.device }} port {{ $labels.port }} is in {{ $labels.state }}"
+          description: "Port discovery has held {{ $labels.device }} port {{ $labels.port }} in {{ $labels.state }} for 10 minutes."
+
+      - alert: OOBFirmwareOffTarget
+        expr: percepxion_device_firmware_on_target == 0
+        for: 1h
+        labels: {severity: info, oob_alert: firmware-drift}
+        annotations:
+          summary: "{{ $labels.device }} runs {{ $labels.version }}, target is {{ $labels.target }}"
+          description: "{{ $labels.device }} ({{ $labels.model }}) is not on the target firmware {{ $labels.target }}."
+
+      - alert: OOBPowerSupplyFault
+        expr: (percepxion_device_power_supply_ok == 0) and on (device_id) percepxion_device_up == 1
+        for: 10m
+        labels: {severity: warning, oob_alert: psu-fault}
+        annotations:
+          summary: "{{ $labels.device }} power supply {{ $labels.supply }} is not Ok"
+          description: "Supply {{ $labels.supply }} on {{ $labels.device }} does not report Ok. A unit with one supply connected reports its empty bay this way; silence that device's alert if expected."
+
+      - alert: OOBCableDrift
+        expr: lantronix_cable_drift == 1
+        for: 10m
+        labels: {severity: warning, oob_alert: cable-drift}
+        annotations:
+          summary: "Cable drift on {{ $labels.device }} port {{ $labels.port }} ({{ $labels.kind }})"
+          description: "The console cable recorded for {{ $labels.device }} port {{ $labels.port }} and what the console server reports have disagreed for 10 minutes ({{ $labels.kind }}). See Cable drift in NetBox or the port's Cable drift field in Nautobot."
+
+      - alert: OOBPercepxionDrift
+        expr: lantronix_percepxion_drift == 1
+        labels: {severity: warning, oob_alert: percepxion-drift}
+        annotations:
+          summary: "Percepxion out of step with {{ $labels.device }} port {{ $labels.port }}"
+          description: "Percepxion and the SLC itself show a different {{ $labels.kind }} for {{ $labels.device }} port {{ $labels.port }}, on two checks in a row. Integrations fed by Percepxion see the wrong value until it catches up."
+
+      - alert: OOBSlcCheckFailing
+        expr: lantronix_slc_check_up == 0
+        for: 1h
+        labels: {severity: warning, oob_alert: slc-check-failing}
+        annotations:
+          summary: "The direct check of {{ $labels.device }} hasn't read the SLC for an hour"
+          description: "The direct SLC check for {{ $labels.device }} isn't reading the SLC. Its result (unreachable, certificate or address changed, login refused) is on the check's page in NetBox or its SLC check fields in Nautobot."
+
+      - alert: OOBPercepxionLoginFailing
+        expr: increase(percepxion_exporter_errors_total{stage="login"}[30m]) > 0
+        labels: {severity: warning, oob_alert: percepxion-login}
+        annotations:
+          summary: "The plugin's Percepxion login was refused"
+          description: "The change watch couldn't sign in to Percepxion in the last 30 minutes. Check the Percepxion account the plugin uses; metrics go stale until it can."
+
+      - alert: OOBMetricsStale
+        expr: percepxion_exporter_up == 0
+        for: 10m
+        labels: {severity: warning, oob_alert: metrics-stale}
+        annotations:
+          summary: "The plugin hasn't read Percepxion recently"
+          description: "The change watch's last successful read is older than the plugin allows (three watch intervals in NetBox, metrics_stale_minutes in Nautobot), or it has never run. Every other value here is out of date."
+
+      - alert: OOBMetricsScrapeFailing
+        expr: up{job=~"lantronix-.*"} == 0 or absent(up{job=~"lantronix-.*"})
+        for: 5m
+        labels: {severity: warning, oob_alert: metrics-scrape}
+        annotations:
+          summary: "Prometheus can't read the plugin's metrics"
+          description: "Scraping {{ $labels.instance }} fails. Check the URL and token in the monitoring .env, and that the token's user may view Percepxion sources (NetBox) or that METRICS_AUTHENTICATED matches (Nautobot)."

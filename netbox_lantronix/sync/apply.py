@@ -18,6 +18,7 @@ from utilities.request import NetBoxFakeRequest
 
 from ..bootstrap import CUSTOM_FIELD, ensure_objects
 from ..models import (
+    CableDrift,
     DeviceLink,
     LinkStatusChoices,
     PortFacts,
@@ -31,6 +32,7 @@ from ..percepxion.cabling import (
     parse_remove_after,
     plan_cables,
 )
+from ..percepxion.chat import PortView, drift_event, port_number, short_duration
 from .planner import Finding, NbDevice, NbPort, Plan, SourceContext, port_name
 
 FINDINGS_KEEP_RUNS = 20
@@ -179,7 +181,7 @@ def _rejected(plan: Plan, name: str, pxid: str, exc: ValidationError) -> None:
     plan.findings.append(Finding("conflict", name, pxid, f"NetBox rejected the device: {reason}"))
 
 
-def apply_plan(plan: Plan, source, user) -> dict:
+def apply_plan(plan: Plan, source, user, chat_events: list | None = None) -> dict:
     """Write the plan in one transaction. Returns run counts.
 
     A permission failure raises and rolls the whole run back. A device that fails NetBox
@@ -211,6 +213,8 @@ def apply_plan(plan: Plan, source, user) -> dict:
         _apply_link_details(plan, source, in_scope, now)
         if source.manage_cables:
             counts["cables"] = _apply_cables(plan, source, pk_by_pxid, user, now)
+        # After any cable writes, so drift the sync just fixed isn't recorded.
+        counts["drift"] = _record_drift(plan, source, pk_by_pxid, user, now, chat_events)
     return counts
 
 
@@ -564,6 +568,114 @@ def _apply_cables(plan: Plan, source, pk_by_pxid, user, now) -> dict:
             f"device there (matched on {c.matched_on}).",
         )
     return counts
+
+
+def _cable_text(csp) -> str:
+    """What NetBox records on a console server port: the far end's device and port."""
+    from dcim.models import ConsolePort
+
+    if not csp.cable_id:
+        return "No cable"
+    far = _far_end(csp)
+    if isinstance(far, ConsolePort):
+        return f"{far.device.name} {far.name}"[:200]
+    return "Cabled to something other than a console port"
+
+
+def port_views(source) -> dict:
+    """PortView per console server port of the source's linked SLCs, keyed by port pk: what
+    NetBox holds now. Used before and after a sync to find chat-worthy port changes."""
+    from dcim.models import ConsoleServerPort
+
+    device_pks = DeviceLink.objects.filter(
+        source=source, status=LinkStatusChoices.ACTIVE
+    ).values_list("device_id", flat=True)
+    out = {}
+    ports = ConsoleServerPort.objects.filter(device_id__in=list(device_pks)).select_related(
+        "device", "percepxion_facts"
+    )
+    for csp in ports:
+        number = port_number(csp.name)
+        if number is None:
+            continue
+        facts = getattr(csp, "percepxion_facts", None)
+        attached = bool(facts and facts.attached)
+        out[csp.pk] = PortView(
+            slc=csp.device.name or "",
+            port=number,
+            attached=attached,
+            model=facts.model if facts else "",
+            serial=facts.serial if facts else "",
+            hostname=csp.description if attached else "",
+            state=facts.state if facts else "",
+            make=facts.make if facts else "",
+        )
+    return out
+
+
+def _record_drift(plan: Plan, source, pk_by_pxid, user, now, chat_events=None) -> dict:
+    """Open, update and close drift records for the ports this run observed.
+
+    A port the run didn't observe keeps its open record untouched: its SLC was offline, the
+    read was partial or the run was focused elsewhere."""
+    from dcim.models import ConsoleServerPort
+
+    observed, cables, targets = build_cable_inputs(plan, pk_by_pxid, user)
+    if not observed:
+        return {"opened": 0, "closed": 0, "open": 0}
+    current = {d.port: d for d in plan_cables(observed, cables, targets).drift}
+    ports = ConsoleServerPort.objects.select_related("device").in_bulk([o.port for o in observed])
+    events = chat_events if chat_events is not None else []
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def note(opened, record):
+        csp = ports[record.port_id]
+        events.append(
+            drift_event(
+                opened,
+                "NetBox",
+                csp.device.name or "",
+                port_number(csp.name) or 0,
+                record.kind,
+                record.recorded,
+                record.reported,
+                "" if opened else short_duration(now - record.opened),
+                stamp,
+            )
+        )
+
+    open_records = {
+        r.port_id: r for r in CableDrift.objects.filter(port_id__in=ports, closed__isnull=True)
+    }
+    opened = closed = 0
+    for port_pk, record in open_records.items():
+        d = current.get(port_pk)
+        if d is None or d.kind != record.kind:
+            record.closed = now
+            record.save(update_fields=["closed"])
+            closed += 1
+            note(False, record)
+    for port_pk, d in current.items():
+        record = open_records.get(port_pk)
+        if record is not None and record.kind == d.kind:
+            record.last_seen = now
+            record.reported = d.reported[:200]
+            record.recorded = _cable_text(ports[port_pk])
+            record.save(update_fields=["last_seen", "reported", "recorded"])
+            continue
+        record = CableDrift.objects.create(
+            source=source,
+            port=ports[port_pk],
+            kind=d.kind,
+            recorded=_cable_text(ports[port_pk]),
+            reported=d.reported[:200],
+            opened=now,
+            last_seen=now,
+        )
+        opened += 1
+        note(True, record)
+    still_open = CableDrift.objects.filter(source=source, closed__isnull=True).count()
+    return {"opened": opened, "closed": closed, "open": still_open}
 
 
 def record_findings(plan: Plan, source, job) -> dict:

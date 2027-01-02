@@ -22,11 +22,15 @@ from pathlib import Path
 SHARED = (
     "percepxion/__init__.py",
     "percepxion/cabling.py",
+    "percepxion/chat.py",
     "percepxion/client.py",
     "percepxion/events.py",
+    "percepxion/identify.py",
+    "percepxion/metrics.py",
     "percepxion/portconfig.py",
     "percepxion/records.py",
     "percepxion/resolver.py",
+    "percepxion/slccheck.py",
     "percepxion/sync_requests.py",
     "percepxion/telemetry.py",
     "percepxion/watch.py",
@@ -35,12 +39,16 @@ SHARED = (
     "coverage/core.py",
     "tests/coverage_fixtures.py",
     "tests/test_cabling.py",
+    "tests/test_chat.py",
     "tests/test_client.py",
     "tests/test_coverage_core.py",
     "tests/test_events.py",
+    "tests/test_identify.py",
+    "tests/test_metrics.py",
     "tests/test_portconfig.py",
     "tests/test_resolver.py",
     "tests/test_sanitize.py",
+    "tests/test_slccheck.py",
     "tests/test_sync_requests.py",
     "tests/test_telemetry.py",
     "tests/test_watch.py",
@@ -52,7 +60,18 @@ SHARED = (
     "tests/fixtures/webhooks/vectors.json",
 )
 # Relative to the repository root.
-SHARED_AT_ROOT = ("scripts/check_shared.py",)
+SHARED_AT_ROOT = (
+    "scripts/check_shared.py",
+    "monitoring/.gitignore",
+    "monitoring/prometheus/alerts.yml",
+    "monitoring/prometheus/alerts.test.yml",
+    "monitoring/grafana/build_dashboard.py",
+    "monitoring/grafana/dashboards/lantronix-console-servers.json",
+    "monitoring/grafana/provisioning/alerting/none.yml",
+    "monitoring/grafana/provisioning/dashboards/lantronix.yml",
+    "monitoring/grafana/provisioning/datasources/prometheus.yml",
+    "monitoring/grafana/provisioning/plugins/none.yml",
+)
 
 # The longer name first: it contains the shorter one.
 _NAMES = re.compile(

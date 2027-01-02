@@ -11,6 +11,7 @@ from netbox_lantronix.percepxion.cabling import (
     ConsolePortRef,
     Create,
     Delete,
+    Drift,
     ObservedPort,
     Target,
     parse_remove_after,
@@ -160,6 +161,75 @@ def test_a_device_claim_never_pulls_a_cable_off_a_port_still_in_use():
     plan = plan_cables(observed, {"p14": "cc"}, [cisco])
     assert plan.is_empty()
     assert [f.kind for f in plan.findings] == ["still_reported_elsewhere"]
+
+
+def test_drift_lists_every_difference_from_the_recabled_booth():
+    cisco = Target(
+        "cisco", "edge-switch-01", "FOC1234X0AB", (ConsolePortRef("cisco-con", "Console", "p14"),)
+    )
+    observed = [
+        port(1),
+        port(3, "Managed", True, "FOC1234X0AB", "edge-switch-01"),
+        port(5, "Unidentified"),
+        port(14),
+    ]
+    cables = {"p1": "dvt1-con", "p3": "firewall-con", "p5": "emg-con", "p14": "cisco-con"}
+    plan = plan_cables(observed, cables, [cisco, EMG])
+    assert sorted(plan.drift, key=lambda d: d.port) == [
+        Drift("p1", "SLC Port-01", "disconnected", "Disconnected"),
+        Drift("p14", "SLC Port-14", "disconnected", "Disconnected"),
+        Drift("p3", "SLC Port-03", "different_device", "edge-switch-01"),
+    ]  # p5 is unidentified: nothing to compare
+
+
+def test_reported_device_on_an_uncabled_port_is_drift():
+    plan = plan_cables([port(3, "Managed", True, "FOC1234X0AB", "")], {}, [CISCO])
+    assert plan.drift == [Drift("p3", "SLC Port-03", "not_recorded", "edge-switch-01")]
+
+
+def test_no_drift_when_the_recorded_cable_matches():
+    cisco = Target(
+        "cisco", "edge-switch-01", "FOC1234X0AB", (ConsolePortRef("cisco-con", "Console", "p3"),)
+    )
+    plan = plan_cables(
+        [port(3, "Managed", True, "FOC1234X0AB", "edge-switch-01")], {"p3": "cisco-con"}, [cisco]
+    )
+    assert plan.drift == []
+
+
+def test_no_drift_for_another_console_port_on_the_reported_device():
+    two = Target(
+        "rtr",
+        "rtr-01",
+        "SN1",
+        (ConsolePortRef("rtr-con", "Console"), ConsolePortRef("rtr-aux", "Aux", "p3")),
+    )
+    plan = plan_cables([port(3, "Managed", True, "SN1", "")], {"p3": "rtr-aux"}, [two])
+    assert plan.drift == []
+
+
+def test_no_drift_when_the_report_cant_be_compared():
+    for observed in (
+        port(5, "Identifying"),
+        port(5, "Managed", True, "", ""),
+        port(5, "Managed", True, "UNKNOWN-SN", "nobody"),
+    ):
+        plan = plan_cables([observed], {"p5": "emg-con"}, [EMG])
+        assert plan.drift == [], observed
+
+
+def test_drift_is_reported_when_a_finding_blocks_the_fix():
+    """A hostname-only match may not replace a cable; the difference is still drift."""
+    plan = plan_cables(
+        [port(3, "Managed", True, "", "edge-switch-01")], {"p3": "firewall-con"}, [CISCO]
+    )
+    assert [f.kind for f in plan.findings] == ["hostname_only_match"]
+    assert plan.drift == [Drift("p3", "SLC Port-03", "different_device", "edge-switch-01")]
+
+
+def test_patch_panel_cable_is_never_drift():
+    plan = plan_cables([port(3)], {"p3": OTHER}, [])
+    assert plan.drift == []
 
 
 NOW = datetime(2026, 12, 30, 12, 0, tzinfo=UTC)

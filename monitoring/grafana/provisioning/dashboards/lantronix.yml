@@ -1,0 +1,10 @@
+# Loads the dashboards in /var/lib/grafana/dashboards/lantronix (grafana/dashboards here).
+apiVersion: 1
+providers:
+  - name: Lantronix
+    folder: Lantronix
+    type: file
+    allowUiUpdates: false
+    disableDeletion: true
+    options:
+      path: /var/lib/grafana/dashboards/lantronix

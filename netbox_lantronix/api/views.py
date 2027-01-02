@@ -1,25 +1,34 @@
 import logging
+import re
 
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from netbox.api.viewsets import NetBoxModelViewSet
+from netbox.plugins import get_plugin_config
 from rest_framework import permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .. import filtersets
+from .. import __version__, filtersets
 from ..endpoint_checks import webhook_secrets
-from ..jobs import SyncJob, request_sync, sync_is_active, sync_requests
+from ..jobs import SyncJob, metrics_key, request_sync, sync_is_active, sync_requests
 from ..models import (
+    CableDrift,
     DeviceLink,
     DeviceTypeOverride,
+    LinkStatusChoices,
     ModelRule,
+    PercepxionDrift,
     PercepxionSource,
+    SlcCheck,
     endpoint_settings,
 )
+from ..percepxion import metrics
 from ..percepxion.events import MAX_BODY, EventRejected, parse, verify
 from ..sanitize import safe_id
-from ..views import SYNC_PERM, links_for
+from ..views import SYNC_PERM, links_for, on_visible_devices
 from . import serializers
 
 log = logging.getLogger("netbox_lantronix.events")
@@ -158,7 +167,141 @@ class ModelRuleViewSet(NetBoxModelViewSet):
     filterset_class = filtersets.ModelRuleFilterSet
 
 
+class SlcCheckViewSet(NetBoxModelViewSet):
+    queryset = SlcCheck.objects.select_related("link", "link__device")
+    serializer_class = serializers.SlcCheckSerializer
+    filterset_class = filtersets.SlcCheckFilterSet
+
+    def get_queryset(self):
+        return on_visible_devices(self.request.user, super().get_queryset(), "link__device")
+
+
 class DeviceTypeOverrideViewSet(NetBoxModelViewSet):
     queryset = DeviceTypeOverride.objects.all()
     serializer_class = serializers.DeviceTypeOverrideSerializer
     filterset_class = filtersets.DeviceTypeOverrideFilterSet
+
+
+_PORT_NUMBER = re.compile(r"^Port-0*(\d{1,3})$")
+
+
+class MetricsView(APIView):
+    """Prometheus metrics from what each source's change watch last stored. A scrape never
+    calls Percepxion.
+
+    Needs a NetBox token (or session) whose user may view Percepxion sources; only the sources,
+    devices, cable drift, Percepxion drift and SLC checks that user may view are reported. A
+    console server NetBox has no device for yet is reported with its source. Sources with
+    the change watch off have nothing to report and are left out."""
+
+    permission_classes = (permissions.IsAuthenticated,)
+
+    def get(self, request):
+        from django.core.cache import cache
+
+        if not request.user.has_perm("netbox_lantronix.view_percepxionsource"):
+            return Response(
+                {"detail": "Needs permission to view Percepxion sources."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        sources = list(
+            PercepxionSource.objects.restrict(request.user, "view").filter(
+                enabled=True, watch_interval__gt=0
+            )
+        )
+        snaps = cache.get_many([metrics_key(s.pk) for s in sources])
+        linked = DeviceLink.objects.filter(source__in=sources)
+        hidden = set(
+            linked.exclude(pk__in=links_for(request.user, linked)).values_list(
+                "percepxion_device_id", flat=True
+            )
+        )
+        stored = [
+            (self._without(snaps.get(metrics_key(s.pk)), hidden), 3 * 60 * s.watch_interval)
+            for s in sources
+        ]
+        names = {}
+        for snap, _ in stored:
+            for device_id, d in ((snap or {}).get("devices") or {}).items():
+                names.setdefault(device_id, d.get("name") or device_id)
+        fams = metrics.families(
+            stored,
+            self._drift(request.user, sources, names),
+            now=timezone.now().timestamp(),
+            version=__version__,
+            firmware_targets=get_plugin_config("netbox_lantronix", "firmware_targets") or {},
+            percepxion_drift=self._percepxion_drift(request.user, sources, names),
+            slc_checks=self._slc_checks(request.user, sources, names),
+        )
+        return HttpResponse(metrics.render(fams), content_type=metrics.CONTENT_TYPE)
+
+    @staticmethod
+    def _without(snap, hidden):
+        """The snapshot without the console servers the user may not view."""
+        if not snap or not hidden:
+            return snap
+        out = dict(snap)
+        for key in ("devices", "ports"):
+            out[key] = {k: v for k, v in (snap.get(key) or {}).items() if k not in hidden}
+        return out
+
+    @staticmethod
+    def _percepxion_drift(user, sources, names):
+        records = (
+            on_visible_devices(user, PercepxionDrift.objects.restrict(user, "view"), "link__device")
+            .filter(link__source__in=sources, closed__isnull=True)
+            .select_related("link", "link__device")
+        )
+        return [
+            metrics.Drift(
+                r.link.percepxion_device_id,
+                names.get(r.link.percepxion_device_id) or r.link.device.name or "",
+                str(r.port_number),
+                r.kind,
+            )
+            for r in records
+        ]
+
+    @staticmethod
+    def _slc_checks(user, sources, names):
+        checks = (
+            on_visible_devices(user, SlcCheck.objects.restrict(user, "view"), "link__device")
+            .filter(link__source__in=sources, enabled=True)
+            .select_related("link", "link__device")
+        )
+        return [
+            metrics.SlcCheck(
+                c.link.percepxion_device_id,
+                names.get(c.link.percepxion_device_id) or c.link.device.name or "",
+                c.status,
+                c.last_success.timestamp() if c.last_success else None,
+            )
+            for c in checks
+        ]
+
+    @staticmethod
+    def _drift(user, sources, names):
+        records = (
+            on_visible_devices(user, CableDrift.objects.restrict(user, "view"), "port__device")
+            .filter(source__in=sources, closed__isnull=True)
+            .select_related("port", "port__device")
+        )
+        device_pks = {r.port.device_id for r in records}
+        pxids = dict(
+            DeviceLink.objects.filter(
+                device_id__in=device_pks, status=LinkStatusChoices.ACTIVE
+            ).values_list("device_id", "percepxion_device_id")
+        )
+        out = []
+        for r in records:
+            match = _PORT_NUMBER.match(r.port.name)
+            device_id = pxids.get(r.port.device_id, "")
+            out.append(
+                metrics.Drift(
+                    device_id,
+                    names.get(device_id) or r.port.device.name or "",
+                    match.group(1) if match else r.port.name,
+                    r.kind,
+                )
+            )
+        return out

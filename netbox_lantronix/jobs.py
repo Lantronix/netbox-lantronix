@@ -21,21 +21,30 @@ from netbox.plugins import get_plugin_config
 from rq.job import JobStatus
 from utilities.rqworker import get_queue_for_model
 
+from . import slc_checks
 from .endpoint_checks import organization_allowed
+from .percepxion import chat, metrics
+from .percepxion.chat import port_events
 from .percepxion.client import AuthError, PartialData, PercepxionClient, PercepxionUnavailable
-from .percepxion.resolver import parse_sysconfig, sku_from_sysconfig
+from .percepxion.identify import SysconfigReader
 from .percepxion.sync_requests import SyncRequests
 from .percepxion.telemetry import merge_state
-from .percepxion.watch import changed, fingerprint
+from .percepxion.watch import changed, fingerprint, from_port_search
 from .sanitize import clean_text
 
 BACKOFF_MIN = 30
 FOCUS_DELAY = 5  # seconds: requests arriving together join one focused sync
 REQUEUE_DELAY = 15  # seconds: a focused sync that found another sync running tries again
 WATCH_CACHE_TTL = 24 * 60 * 60
+METRICS_CACHE_TTL = 7 * 24 * 60 * 60
 SYNC_PERM = "netbox_lantronix.sync_percepxionsource"
 INTERRUPTED_CHECK = 10  # minutes
 NO_TASK_GRACE = timedelta(hours=1)
+
+
+def metrics_key(source_pk) -> str:
+    return f"netbox_lantronix:metrics:{source_pk}"
+
 
 # The JobRunner logger writes only to the job's own log. This one has no handler of its own, so
 # with NetBox's default logging its warnings reach the worker's stderr (`docker logs`); a
@@ -242,7 +251,7 @@ class SyncJob(JobRunner):
         )
 
     def _sync(self, manual=False, focus=None):
-        from .sync.apply import SyncPermissionDenied, apply_plan, record_findings
+        from .sync.apply import SyncPermissionDenied, apply_plan, port_views, record_findings
 
         source = self.job.object
         cfg = self._check_can_run(source, manual, busy_ok=focus is not None)
@@ -250,10 +259,20 @@ class SyncJob(JobRunner):
         if focus is not None:
             self.logger.info(f"Focused sync of {len(focus)} console server(s)")
         plan = self._read_and_plan(source, cfg, focus)
+        chat_targets = _chat_targets()
+        before = port_views(source) if chat_targets else {}
+        drift_events = []
         try:
-            counts = apply_plan(plan, source, user)
+            counts = apply_plan(plan, source, user, drift_events)
         except SyncPermissionDenied as exc:
             raise JobFailed(f"Sync user lacks NetBox permission: {exc}") from None
+        if chat_targets:
+            # After the transaction: a chat outage never fails or slows the write.
+            events = port_events(before, port_views(source), "NetBox") + drift_events
+            if events:
+                counts["chat"] = chat.Poster(chat_targets, "NetBox", logger=self.logger).post(
+                    events
+                )
         if focus is None:
             counts["findings"] = record_findings(plan, source, self.job)
         else:
@@ -271,6 +290,13 @@ class SyncJob(JobRunner):
         if "cables" in counts:
             c = counts["cables"]
             self.logger.info(f"Console cables created {c['created']}, deleted {c['deleted']}")
+        drift = counts.get("drift") or {}
+        if drift.get("opened") or drift.get("closed"):
+            log = self.logger.warning if drift["opened"] else self.logger.info
+            log(
+                f"Cable drift: {drift['opened']} opened, {drift['closed']} closed, "
+                f"{drift['open']} open"
+            )
 
     def _check_can_run(self, source, manual, busy_ok=False):
         """Fail the job before any Percepxion call if this run shouldn't happen. Returns the
@@ -319,19 +345,25 @@ class SyncJob(JobRunner):
                 px_ports = [p for p in px_ports if p.device_id in focus]
             px_ports = self._with_port_states(client, source, px_devices, px_ports)
             nb_devices, nb_ports = build_snapshot(source, px_devices)
-            plan = make_plan(
-                build_context(source),
-                px_devices,
-                px_ports,
-                nb_devices,
-                nb_ports,
-                self._sysconfig_reader(client, source.organization_id),
+            # Focused syncs stay quick: only a full one waits for units to answer.
+            reader = SysconfigReader(
+                client,
+                source.organization_id,
+                self.logger,
+                ask=focus is None and cfg.get("identify_models", True),
+                taa=cfg.get("taa_models", False),
             )
+            args = (build_context(source), px_devices, px_ports, nb_devices, nb_ports, reader)
+            plan = make_plan(*args, reader.hint)
+            unsettled = {f.pxid for f in plan.findings if f.kind == "ambiguous_model"}
+            reader.ask(d for d in px_devices if d.device_id in unsettled)
+            if unsettled:  # with the answers, or with what each unit is waiting for
+                plan = make_plan(*args, reader.hint)
             synced = plan.seen if focus is None else [d for d in plan.seen if d in focus]
             plan.ssh_ports = self._ssh_ports(client, source, cfg, synced)
-            if source.manage_cables:
-                # Only telemetry says whether a port is plugged in; port search alone is stale.
-                plan.observed = [p for p in px_ports if p.number > 0 and "attached" in p.facts]
+            # For cables and drift. Only telemetry says whether a port is plugged in; a port
+            # without a telemetry state this run is left out, so it is never judged.
+            plan.observed = [p for p in px_ports if p.number > 0 and "attached" in p.facts]
             return plan
         except AuthError:
             _start_backoff(source, cfg)
@@ -363,33 +395,6 @@ class SyncJob(JobRunner):
                 "their Open console links keep the last known ports, or the source's base port"
             )
         return ssh_ports
-
-    def _sysconfig_reader(self, client, org):
-        """Return a function giving the device-type slug from a device's stored
-        `show sysconfig` output, or None. The job list is fetched on first use."""
-        jobs = None
-
-        def sysconfig(pxid):
-            nonlocal jobs
-            try:
-                if jobs is None:
-                    # A project_admin session gets HTTP 400 on job and telemetry searches
-                    # without tenant_id; tenant_user sessions accept it too.
-                    jobs = client.latest_sysconfig_jobs(org)
-                job = jobs.get(pxid)
-                if not job:
-                    return None
-                text = client.cli_output(job[0], pxid, org)
-            except (PercepxionUnavailable, PartialData) as exc:
-                # One unreadable result must not stop the sync: the planner falls back to
-                # the model rules. A failed job search isn't retried for every device.
-                if jobs is None:
-                    jobs = {}
-                self.logger.warning(f"Stored show sysconfig output unavailable: {exc}")
-                return None
-            return sku_from_sysconfig(parse_sysconfig(text))
-
-        return sysconfig
 
 
 class _Busy(Exception):
@@ -482,25 +487,46 @@ class WatchJob(JobRunner):
             self.logger.info("No linked console servers to watch")
             return
         org = source.organization_id
-        current, unread = {}, 0
         client = _client(cfg)
+        started = timezone.now()
+        stage = "login"
         try:
             client.login()
-            for dev in client.iter_devices():
-                if dev.device_id not in linked or org not in dev.org_ids:
-                    continue
-                try:
-                    current[dev.device_id] = fingerprint(client.port_states(dev.device_id, org))
-                except PercepxionUnavailable:
-                    unread += 1  # keeps its last fingerprint, so it's no change
+            # One port search covers every linked console server: a few requests per watch,
+            # not one per server. One device search adds their health, for the metrics.
+            stage = "port_search"
+            ports = list(client.iter_ports())
+            stage = "device_search"
+            devices = list(client.iter_devices())
+            states = from_port_search(ports, linked, org)
+            current = {device_id: fingerprint(st) for device_id, st in states.items()}
         except AuthError:
+            _metrics_error(source, "login")
             _start_backoff(source, cfg)
             raise JobFailed("Percepxion rejected the login for this endpoint") from None
         except (PercepxionUnavailable, PartialData) as exc:
+            _metrics_error(source, stage)
             raise JobFailed(f"Percepxion read failed: {exc}") from None
         finally:
             client.logout()
-        key = f"netbox_lantronix:watch:{source.pk}"
+        now = timezone.now()
+        cache.set(
+            metrics_key(source.pk),
+            metrics.snapshot(
+                devices,
+                ports,
+                linked,
+                org,
+                now.timestamp(),
+                (now - started).total_seconds(),
+                previous=cache.get(metrics_key(source.pk)),
+            ),
+            METRICS_CACHE_TTL,
+        )
+        # Port-search fingerprints (watch2) differ from the telemetry ones before them; a new
+        # key makes the first run after an upgrade a baseline, not a sync of every server.
+        key = f"netbox_lantronix:watch2:{source.pk}"
+        unread = len(linked - set(current))  # not in port search: they keep their fingerprints
         previous = cache.get(key) or {}
         moved = changed(previous, current)
         kept = {d: fp for d, fp in previous.items() if d in linked and d not in current}
@@ -510,7 +536,27 @@ class WatchJob(JobRunner):
             self.logger.info(
                 f"Ports changed on {len(moved)} console server(s); focused sync requested"
             )
-        self.job.data = {"watched": len(current), "changed": len(moved), "unread": unread}
+        data = {"watched": len(current), "changed": len(moved), "unread": unread}
+        # Direct SLC checks compare against this port search, so they run right after it.
+        events = slc_checks.run(source, states, devices, now, self.logger)
+        chat_targets = _chat_targets() if events else []
+        if chat_targets:
+            data["chat"] = chat.Poster(chat_targets, "NetBox", logger=self.logger).post(events)
+        self.job.data = data
+
+
+def _chat_targets() -> list:
+    """Chat webhooks from the plugin settings. Checked at startup, so an error here means the
+    settings changed at run time: chat is skipped, the sync goes on."""
+    try:
+        return chat.targets(get_plugin_config("netbox_lantronix", "chat_webhooks"))
+    except chat.ChatConfigError:
+        return []
+
+
+def _metrics_error(source, stage) -> None:
+    key = metrics_key(source.pk)
+    cache.set(key, metrics.with_error(cache.get(key), stage), METRICS_CACHE_TTL)
 
 
 def waiting_watch(source, exclude_pk=None):

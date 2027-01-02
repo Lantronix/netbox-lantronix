@@ -32,6 +32,12 @@ cable someone drew earlier. The rules are deliberately narrow:
 - Ports without a telemetry state this run (the view failed or skipped the device) are never
   changed, and neither is a cable that doesn't end on a console port (a patch panel).
 
+Drift is the difference itself, listed whether or not cables are managed: a recorded cable on a
+port the SLC reports Disconnected, a matched device reported on a port with no cable, or a
+cable to a different device than the one reported. A port whose attached device is unnamed,
+unmatched or ambiguous has no drift: the SLC's report can't be compared. With cable management
+on, drift that the sync fixes is gone when the plan is computed again after the writes.
+
 Keys are opaque and hashable (ORM primary keys in practice), so both integrations use the
 same decision code with their own snapshots.
 """
@@ -109,11 +115,22 @@ class CableFinding:
     detail: str
 
 
+@dataclass(frozen=True)
+class Drift:
+    """A port where the recorded cable and the SLC's report disagree."""
+
+    port: Hashable
+    label: str
+    kind: str  # "disconnected", "not_recorded" or "different_device"
+    reported: str  # "Disconnected", or the matched device's name
+
+
 @dataclass
 class CablePlan:
     deletes: list[Delete] = field(default_factory=list)
     creates: list[Create] = field(default_factory=list)
     findings: list[CableFinding] = field(default_factory=list)
+    drift: list[Drift] = field(default_factory=list)
     unchanged: int = 0
     # Disconnected ports that keep their cable -> when the signal was first missing. The caller
     # stores these and forgets any other observed port's time.
@@ -224,6 +241,8 @@ def plan_cables(
             result.unchanged += 1
             continue
         if not o.attached:
+            if _norm(o.state) == DISCONNECTED and current is not None:
+                result.drift.append(Drift(o.port, o.label, "disconnected", "Disconnected"))
             # A device that moved was settled above, so its old port is already in `deleting`.
             if o.port in deleting:
                 continue
@@ -275,6 +294,11 @@ def plan_cables(
         if current == cp.key:
             result.unchanged += 1
             continue
+        if current is None:
+            result.drift.append(Drift(o.port, o.label, "not_recorded", target.name))
+        elif current not in {ref.key for ref in target.console_ports}:
+            # Cabled to another console port of the same device is a port choice, not drift.
+            result.drift.append(Drift(o.port, o.label, "different_device", target.name))
         if cp.cabled_to is OTHER or (cp.cabled_to is not None and cp.cabled_to not in managed):
             result.findings.append(
                 CableFinding(

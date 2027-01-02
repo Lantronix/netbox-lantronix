@@ -4,6 +4,26 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+### Added
+
+- **Exact SLC 9000 and SLC 8000 models without model rules**: when a unit's model fits several device types, a full sync has Percepxion run `show sysconfig` on it and creates the device with its exact type in the same run. The ambiguous-model finding now says what it's waiting for. It's the only command the plugin can start, it changes nothing on the unit, and each unit is asked at most once a day. On by default; turn it off with the new `identify_models` setting on the endpoint.
+- **SLC 8000 device types**: SLC 8000 units, which needed a device override each, now get their exact type from `show sysconfig` the way SLC 9000 units do, so the next full sync creates the connected ones. Model rules accept SLC 8000 types. Nothing on the unit says it's the TAA version: the `taa_models` endpoint setting picks those types.
+- **Monitoring package** (`monitoring/`): Prometheus and Grafana in one compose file with pinned official images, a Lantronix console servers dashboard, 11 alert rules with tests, and the scrape configuration for the plugin's metrics. Set the host and a token, start it, and your console servers show within two minutes. Grafana and Prometheus listen on 127.0.0.1 by default and read the token and password from files.
+- **Direct SLC check** (Lantronix > SLC checks): for console servers you choose, the change watch reads the port list from the SLC itself and compares it with Percepxion's. A difference seen on two checks in a row opens a record under Lantronix > Percepxion drift, posts to chat, and shows in the new `lantronix_percepxion_drift`, `lantronix_slc_check_up` and `lantronix_slc_check_last_success_timestamp_seconds` metrics. Off by default. Each check pins the SLC's certificate, signs in once with the login in the new `slc_login` setting (with the required list of the only networks it may connect to); setting a certificate pin needs the new `pin_slccheck` permission, signs out, and warns when that login has more rights than reading ports needs. Adds a database migration.
+- **Chat**: syncs post console port changes (device attached, changed, removed) and cable drift opening or resolving to Slack or Microsoft Teams incoming webhooks, set with the new `chat_webhooks` setting. Device-reported values are escaped, a run posts at most 20 messages, and a failed post is retried once and never fails the sync.
+- **Metrics**, `GET /api/plugins/lantronix/metrics/`: Prometheus metrics for your console servers and ports (state, attached device, health, firmware) and open cable drift, served from what the change watch last read, with stable metric names for dashboards and alert rules. Needs a NetBox token whose user may view Percepxion sources, and reports only the devices that user may view. The change watch now also makes one device search per check. New optional setting `firmware_targets`.
+- **Cable drift** (Lantronix > Cable drift): each sync records the console server ports where NetBox's console cable and the console server's report disagree (cabled but Disconnected, device reported but no cable, cabled to a different device), with what each side says, when it started and, once resolved, how long it lasted. Works with cable management on or off. Adds a database migration.
+
+### Changed
+
+- The change watch reads every console server's ports with one Percepxion port search, up to 1,000 ports a request, instead of one telemetry read per console server: a few requests per check for any fleet size. Measured on a lab SLC, a moved console cable shows in port search within 20 seconds of the per-server read. The first check after upgrading is a new baseline and syncs nothing. Full syncs also read ports 1,000 a page instead of 50.
+
+### Fixed
+
+- **Findings** lists each source's last full run, so a finding shows once and leaves the list when it's settled. Add `?job=<id>` for an earlier run.
+- An EMG 8500 with a Wi-Fi module got the APAC LTE device type, or none. Wi-Fi, dial-up and Ethernet switch modules are add-ons and no longer change the type, modules in either bay give the same type, and an EMG 7500 with Wi-Fi and LTE gets its own. An EMG 7500 that doesn't detect its built-in cellular modem got no type and now gets its cellular one. Devices created earlier keep their type: check any EMG 8500 whose type ends in 20S.
+- A `show sysconfig` job that ran on several units is used for the units that finished, even while another unit in the same job hasn't.
+
 ## [0.11.1] - 2027-01-01
 
 ### Fixed

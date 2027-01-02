@@ -371,6 +371,62 @@ class SyncFinding(models.Model):
         return FindingKindChoices.colors.get(self.kind)
 
 
+class DriftKindChoices(ChoiceSet):
+    DISCONNECTED = "disconnected"
+    NOT_RECORDED = "not_recorded"
+    DIFFERENT_DEVICE = "different_device"
+
+    CHOICES = (
+        (DISCONNECTED, "Cabled, SLC reports Disconnected", "orange"),
+        (NOT_RECORDED, "Device reported, no cable", "blue"),
+        (DIFFERENT_DEVICE, "Cabled to a different device", "red"),
+    )
+
+
+class CableDrift(models.Model):
+    """A console server port where NetBox's cable and the SLC's report disagree.
+
+    One open record per port. A sync that sees the port agree again closes it; a port the sync
+    didn't observe (its SLC offline, a partial read) keeps its record as it was. Plain model:
+    the open and close times are the history, so it isn't change-logged."""
+
+    source = models.ForeignKey(PercepxionSource, on_delete=models.CASCADE, related_name="drift")
+    port = models.ForeignKey(
+        to="dcim.ConsoleServerPort", on_delete=models.CASCADE, related_name="+"
+    )
+    kind = models.CharField(max_length=30, choices=DriftKindChoices)
+    recorded = models.CharField(max_length=200, blank=True)
+    reported = models.CharField(max_length=200, blank=True)
+    opened = models.DateTimeField()
+    last_seen = models.DateTimeField()
+    closed = models.DateTimeField(null=True, blank=True)
+
+    objects = RestrictedQuerySet.as_manager()
+
+    class Meta:
+        ordering = ("-opened",)
+        constraints = (
+            models.UniqueConstraint(
+                fields=("port",),
+                condition=models.Q(closed__isnull=True),
+                name="netbox_lantronix_cabledrift_one_open_per_port",
+            ),
+        )
+
+    def __str__(self):
+        return f"{self.get_kind_display()}: {self.port}"
+
+    def get_kind_color(self):
+        return DriftKindChoices.colors.get(self.kind)
+
+    @property
+    def duration(self):
+        """How long the drift lasted, or has lasted so far."""
+        from django.utils import timezone
+
+        return (self.closed or timezone.now()) - self.opened
+
+
 class PortFacts(NetBoxModel):
     """Attached-device facts Percepxion reports for one console server port."""
 
@@ -397,3 +453,194 @@ class PortFacts(NetBoxModel):
 
     def get_absolute_url(self):
         return self.port.get_absolute_url()
+
+
+class SlcCheckStatusChoices(ChoiceSet):
+    OK = "ok"
+    UNREACHABLE = "unreachable"
+    PIN_MISMATCH = "pin_mismatch"
+    AWAITING_PIN = "awaiting_pin"
+    ADDRESS_CHANGED = "address_changed"
+    LOGIN_FAILED = "login_failed"
+    READ_REFUSED = "read_refused"
+    BAD_RESPONSE = "bad_response"
+    NO_ADDRESS = "no_address"
+    NO_LOGIN = "no_login"
+    PERCEPXION_OFFLINE = "percepxion_offline"
+
+    CHOICES = (
+        (OK, "Compared", "green"),
+        (UNREACHABLE, "Unreachable", "red"),
+        (PIN_MISMATCH, "Certificate doesn't match the pin", "red"),
+        (AWAITING_PIN, "Waiting for a certificate pin", "orange"),
+        (ADDRESS_CHANGED, "Address changed since pinning", "red"),
+        (LOGIN_FAILED, "SLC refused the login", "red"),
+        (READ_REFUSED, "SLC refused the port read", "red"),
+        (BAD_RESPONSE, "Unexpected SLC answer", "red"),
+        (NO_ADDRESS, "No usable address", "orange"),
+        (NO_LOGIN, "No SLC login configured", "orange"),
+        (PERCEPXION_OFFLINE, "Skipped: Percepxion has no current ports", "gray"),
+    )
+
+
+class SlcCheck(NetBoxModel):
+    """Opt-in direct check of one SLC: the change watch reads its ports from the SLC itself and
+    compares them with Percepxion's. Turning it on and pinning the certificate are change-logged;
+    the check's own results are written without a change record."""
+
+    link = models.OneToOneField(DeviceLink, on_delete=models.CASCADE, related_name="slc_check")
+    enabled = models.BooleanField(default=True)
+    cert_sha256 = models.CharField(
+        max_length=64,
+        blank=True,
+        verbose_name="Certificate SHA-256",
+        help_text="Fingerprint of the SLC's HTTPS certificate. No login is sent until it matches",
+    )
+    # The address the pin was set for. A check at any other address sends no login.
+    pinned_address = models.CharField(max_length=64, blank=True, editable=False)
+    # Results of the last check, written by the change watch.
+    status = models.CharField(max_length=30, choices=SlcCheckStatusChoices, blank=True)
+    message = models.CharField(max_length=300, blank=True)
+    offered_sha256 = models.CharField(max_length=64, blank=True)
+    offered_address = models.CharField(max_length=64, blank=True)
+    checked = models.DateTimeField(null=True, blank=True)
+    last_success = models.DateTimeField(null=True, blank=True)
+    warnings = models.JSONField(default=list, blank=True)
+    pending = models.JSONField(default=dict, blank=True)
+
+    RESULT_FIELDS = (
+        "status",
+        "message",
+        "offered_sha256",
+        "offered_address",
+        "checked",
+        "last_success",
+        "warnings",
+        "pending",
+    )
+
+    class Meta:
+        ordering = ("link__device__name",)
+        verbose_name = "SLC check"
+        # Setting a pin decides where the SLC login may be sent, so it is its own right,
+        # separate from turning a check on or off.
+        permissions = (("pin_slccheck", "Can pin an SLC check's certificate"),)
+
+    def __str__(self):
+        return f"SLC check: {self.link.device}"
+
+    def get_absolute_url(self):
+        return reverse("plugins:netbox_lantronix:slccheck", args=[self.pk])
+
+    def get_status_color(self):
+        return SlcCheckStatusChoices.colors.get(self.status)
+
+    @property
+    def pin_display(self):
+        from .percepxion.slccheck import pin_display
+
+        return pin_display(self.cert_sha256)
+
+    @property
+    def offered_display(self):
+        from .percepxion.slccheck import pin_display
+
+        return pin_display(self.offered_sha256)
+
+    def pin_state(self) -> tuple:
+        """(pin, link pk, pinned address) as stored, for comparing a save against."""
+        if not self.pk:
+            return ("", None, "")
+        return (self.cert_sha256, self.link_id, self.pinned_address)
+
+    @staticmethod
+    def pinned_after(prior: tuple, cert: str, link) -> str:
+        """The address a save leaves the pin bound to. The binding moves only when the pin or
+        the link changes; saving the same values again never re-binds it to a new address."""
+        from .slc_checks import address
+
+        if not cert:
+            return ""
+        if cert == prior[0] and link is not None and link.pk == prior[1]:
+            return prior[2]
+        return address(link) if link is not None else ""
+
+    @staticmethod
+    def is_pin_change(prior: tuple, cert: str, pinned_address: str) -> bool:
+        """Whether a save sets a pin or moves its address (needs ``pin_slccheck``). Clearing a
+        pin needs no more than change: with no pin, no login is sent."""
+        return bool(cert) and (cert, pinned_address) != (prior[0], prior[2])
+
+    def bind_pin(self):
+        """Tie the pin to the SLC's current address, or clear the address with the pin."""
+        from .slc_checks import address
+
+        self.pinned_address = address(self.link) if self.cert_sha256 else ""
+
+    def record(self, **values):
+        """Store check results without a change record or touching the settings."""
+        unknown = set(values) - set(self.RESULT_FIELDS)
+        if unknown:
+            raise ValueError(f"Not a result field: {sorted(unknown)}")
+        SlcCheck.objects.filter(pk=self.pk).update(**values)
+        for key, value in values.items():
+            setattr(self, key, value)
+
+
+def may_pin(user, check=None) -> bool:
+    """``pin_slccheck`` for this check, object-permission constraints included."""
+    if not user.has_perm("netbox_lantronix.pin_slccheck"):
+        return False
+    if check is None or not check.pk:
+        return True
+    return SlcCheck.objects.restrict(user, "pin").filter(pk=check.pk).exists()
+
+
+class PercepxionDriftKindChoices(ChoiceSet):
+    STATE = "state"
+    DEVICE = "device"
+
+    CHOICES = (
+        (STATE, "Different state", "orange"),
+        (DEVICE, "Different device", "red"),
+    )
+
+
+class PercepxionDrift(models.Model):
+    """A port where Percepxion's state and the SLC's own report disagreed on two checks in a row.
+
+    One open record per SLC port. A check that compares the port and finds agreement closes it;
+    a check that couldn't read the SLC leaves it as it was. Plain model, like CableDrift."""
+
+    link = models.ForeignKey(DeviceLink, on_delete=models.CASCADE, related_name="percepxion_drift")
+    port_number = models.PositiveSmallIntegerField()
+    kind = models.CharField(max_length=20, choices=PercepxionDriftKindChoices)
+    percepxion = models.CharField(max_length=100, blank=True)
+    slc = models.CharField(max_length=100, blank=True)
+    opened = models.DateTimeField()
+    last_seen = models.DateTimeField()
+    closed = models.DateTimeField(null=True, blank=True)
+
+    objects = RestrictedQuerySet.as_manager()
+
+    class Meta:
+        ordering = ("-opened",)
+        constraints = (
+            models.UniqueConstraint(
+                fields=("link", "port_number"),
+                condition=models.Q(closed__isnull=True),
+                name="netbox_lantronix_percepxiondrift_one_open_per_port",
+            ),
+        )
+
+    def __str__(self):
+        return f"{self.get_kind_display()}: {self.link.device} port {self.port_number}"
+
+    def get_kind_color(self):
+        return PercepxionDriftKindChoices.colors.get(self.kind)
+
+    @property
+    def duration(self):
+        from django.utils import timezone
+
+        return (self.closed or timezone.now()) - self.opened

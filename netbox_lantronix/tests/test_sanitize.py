@@ -47,6 +47,11 @@ def test_clean_text_strips_bidi(cp):
     assert clean_text(f"abc{chr(cp)}def", 100) == "abcdef"
 
 
+def test_clean_text_drops_half_characters():
+    # JSON can carry one; it can't be written as UTF-8, to a page, a database or /metrics.
+    assert clean_text("sw\ud8001", 20).encode() == b"sw1"
+
+
 def test_clean_text_keeps_normal_unicode():
     assert clean_text("réseau café", 100) == "réseau café"
 

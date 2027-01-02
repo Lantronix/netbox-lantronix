@@ -1,0 +1,74 @@
+{% extends 'generic/object.html' %}
+{% load helpers %}
+{% block content %}
+  <div class="row">
+    <div class="col col-md-6">
+      <div class="card">
+        <h2 class="card-header">Direct check</h2>
+        <table class="table table-hover attr-table">
+          <tr><th scope="row">Console server</th><td>{{ object.link.device|linkify }}</td></tr>
+          <tr><th scope="row">Device link</th><td>{{ object.link|linkify }}</td></tr>
+          <tr><th scope="row">Source</th><td>{{ object.link.source|linkify }}</td></tr>
+          <tr><th scope="row">Enabled</th><td>{% checkmark object.enabled %}</td></tr>
+          <tr>
+            <th scope="row">Certificate SHA-256</th>
+            <td>{% if object.cert_sha256 %}<code class="text-break">{{ object.pin_display }}</code>{% else %}{{ ''|placeholder }}{% endif %}</td>
+          </tr>
+          <tr><th scope="row">Pinned for address</th><td>{{ object.pinned_address|placeholder }}</td></tr>
+          {% if object.offered_sha256 %}
+            <tr>
+              <th scope="row">Offered on the last check</th>
+              <td>
+                <code class="text-break">{{ object.offered_display }}</code>
+                <div>from {{ object.offered_address|placeholder }}</div>
+                <div class="text-muted small">Compare it with the SLC's own certificate, then pin it from Edit.</div>
+              </td>
+            </tr>
+          {% endif %}
+        </table>
+      </div>
+    </div>
+    <div class="col col-md-6">
+      <div class="card">
+        <h2 class="card-header">Last check</h2>
+        <table class="table table-hover attr-table">
+          <tr><th scope="row">Result</th><td>{% if object.status %}{% badge object.get_status_display bg_color=object.get_status_color %}{% else %}Not checked yet{% endif %}</td></tr>
+          <tr><th scope="row">Detail</th><td>{{ object.message|placeholder }}</td></tr>
+          <tr><th scope="row">Checked</th><td>{{ object.checked|isodatetime|placeholder }}</td></tr>
+          <tr><th scope="row">Last read</th><td>{{ object.last_success|isodatetime|placeholder }}</td></tr>
+        </table>
+      </div>
+      {% if object.warnings %}
+        <div class="card">
+          <h2 class="card-header">Warnings</h2>
+          <ul class="list-group list-group-flush">
+            {% for w in object.warnings %}<li class="list-group-item">{{ w }}</li>{% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+    </div>
+  </div>
+  <div class="row">
+    <div class="col col-md-12">
+      <div class="card">
+        <h2 class="card-header">Open Percepxion drift</h2>
+        <table class="table table-hover">
+          <thead><tr><th>Port</th><th>Kind</th><th>Percepxion shows</th><th>SLC shows</th><th>Since</th></tr></thead>
+          <tbody>
+            {% for d in open_drift %}
+              <tr>
+                <td>{{ d.port_number }}</td>
+                <td>{% badge d.get_kind_display bg_color=d.get_kind_color %}</td>
+                <td>{{ d.percepxion }}</td>
+                <td>{{ d.slc }}</td>
+                <td>{{ d.opened|isodatetime }}</td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="5" class="text-muted">None</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+{% endblock %}

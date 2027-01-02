@@ -50,8 +50,8 @@ def clean_text(value: object, max_len: int) -> str:
             return ""
     chars = []
     for ch in value:
-        if ch in _BIDI or unicodedata.category(ch) == "Cf":
-            continue  # bidi controls, zero-width and other invisible format characters
+        if ch in _BIDI or unicodedata.category(ch) in ("Cf", "Cs"):
+            continue  # bidi controls, zero-width and other invisible characters, half characters
         if unicodedata.category(ch) == "Cc":
             chars.append(" ")
         else:

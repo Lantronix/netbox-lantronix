@@ -7,7 +7,7 @@ from utilities.forms.rendering import FieldSet
 
 from .models import DeviceLink, DeviceTypeOverride, ModelRule, PercepxionSource, SlcCheck
 from .percepxion.resolver import resolve_sku
-from .percepxion.slccheck import normalize_pin, pin_display
+from .percepxion.slccheck import check_pin, pin_display
 
 
 def _endpoint_choices():
@@ -151,7 +151,7 @@ class SlcCheckForm(NetBoxModelForm):
         if not value.strip():
             return ""
         try:
-            return normalize_pin(value)
+            return check_pin(value)
         except ValueError as exc:
             raise forms.ValidationError(str(exc)) from None
 
@@ -164,7 +164,10 @@ class SlcCheckForm(NetBoxModelForm):
                     "The SLC offered a different certificate since this page loaded. "
                     "Compare the new fingerprint, then pin it."
                 )
-            self.cleaned_data["cert_sha256"] = seen
+            try:
+                self.cleaned_data["cert_sha256"] = check_pin(seen)
+            except ValueError as exc:
+                raise forms.ValidationError(str(exc)) from None
             # The address the fingerprint was read from, not wherever the device points now.
             self._pinned = self.instance.offered_address
             self.pin_change = True

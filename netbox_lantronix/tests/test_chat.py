@@ -43,6 +43,7 @@ def test_slack_body_matches_the_contract_example():
                     "type": "mrkdwn",
                     "text": "*SLC:* SLC9016-16E\n*Port:* 14\n*Model:* WS-C3560CG-8TC-S\n"
                     "*Hostname:* lab-access-sw1\n*State:* Managed",
+                    "verbatim": True,
                 },
             },
             {

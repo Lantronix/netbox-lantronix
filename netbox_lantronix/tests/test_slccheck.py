@@ -9,13 +9,17 @@ import pytest
 import urllib3
 
 from netbox_lantronix.percepxion.slccheck import (
+    FACTORY_PINS,
+    MAX_BODY,
     SETTLE_SECONDS,
     Mismatch,
     SlcError,
     SlcPort,
     check_address,
+    check_pin,
     compare,
     confirm,
+    job,
     login_warnings,
     normalize_pin,
     parse_networks,
@@ -67,6 +71,19 @@ PORTS = {
 }
 
 
+class FakeResponse:
+    def __init__(self, status, data):
+        self.status, self.data = status, data
+
+    def read(self, amt, decode_content=None):
+        return self.data[:amt]
+
+    def close(self):
+        pass
+
+    release_conn = close
+
+
 class FakePool:
     """Records every request; answers from a table keyed by (method, path)."""
 
@@ -74,13 +91,18 @@ class FakePool:
         self.answers = answers or {}
         self.fail = fail
         self.calls = []
+        self.closed = False
 
-    def request(self, method, url, headers=None, body=None):
+    def close(self):
+        self.closed = True
+
+    def request(self, method, url, headers=None, body=None, **kw):
+        assert kw == {"preload_content": False, "decode_content": False}
         self.calls.append((method, url, headers or {}, body))
         if self.fail:
             raise self.fail
         status, data = self.answers.get((method, url), (404, b"{}"))
-        return SimpleNamespace(status=status, data=data)
+        return FakeResponse(status, data)
 
 
 def answers(user=DO_ONLY, ports_status=200):
@@ -182,6 +204,7 @@ def test_one_session_read_then_logout():
     assert sorted(result.ports) == [3, 14]
     assert result.ports[14].hostname == "" and result.ports[3].hostname == "edge-switch-01"
     assert result.warnings == []
+    assert pool.closed
 
 
 def test_logout_follows_a_refused_read():
@@ -231,6 +254,27 @@ def test_rights_warnings():
     assert len(read(pool).warnings) == 2
 
 
+def test_no_login_is_sent_for_a_pin_on_the_factory_certificate():
+    (factory,) = FACTORY_PINS
+    pool = FakePool(answers())
+    with pytest.raises(SlcError) as err:
+        read(pool, pin=pin_display(factory))
+    assert err.value.status == "awaiting_pin" and pool.calls == []
+    with pytest.raises(ValueError, match="own certificate"):
+        check_pin(pin_display(factory))
+    assert check_pin(pin_display(PIN)) == PIN
+
+
+def test_text_the_slc_sends_about_its_login_is_cleaned():
+    warnings = login_warnings(
+        {"permissions": "do,ad\x00\ud800", "data_ports": "1\x1b[2J" + "9" * 900}
+    )
+    assert len(warnings) == 2
+    for text in warnings:
+        text.encode()
+        assert "\x00" not in text and "\x1b" not in text and len(text) < 500
+
+
 def test_password_age():
     assert password_warning(NOW - 10 * 86400, NOW) == ""
     assert "120 days old" in password_warning(NOW - 120 * 86400, NOW)
@@ -242,6 +286,26 @@ def test_parse_ports_rejects_other_shapes():
         parse_ports({"message": "nope"})
     assert parse_ports([{"id": 2, "discovery_state": "Unidentified"}])[2].state == "Unidentified"
     assert parse_ports([{"id": 2, "discovery_state": "Identifying"}])[2].state == "Unidentified"
+    odd = [{"id": n} for n in (float("inf"), float("nan"), 0, -1, 1000, 99999999, None, [1])]
+    assert parse_ports([*odd, {"id": 48}]).keys() == {48}
+    early = parse_ports([{"id": 2, "discovery_update_time": "0001-01-01T00:00:00"}])
+    assert early[2].updated is None or early[2].updated < 0
+
+
+def test_answers_that_break_the_read_are_that_slcs_error():
+    login, ports = ("POST", "/api/v2/user/login"), ("GET", "/api/v2/ports")
+    for key, body in (
+        (login, b'{"token": "a\\nX-Evil: 1"}'),
+        (login, b'{"token": {"a": 1}}'),
+        (login, b"[" * 200_000),
+        (ports, b"[" * 200_000),
+        (ports, b" " * (MAX_BODY + 1)),
+    ):
+        pool = FakePool({**answers(), key: (200, body)})
+        with pytest.raises(SlcError) as err:
+            read(pool)
+        assert err.value.status == "bad_response"
+        assert pool.closed
 
 
 def px(state, hostname=""):
@@ -305,6 +369,16 @@ def test_read_many_keeps_errors_per_slc():
     def bad():
         raise SlcError("unreachable", "down")
 
-    out = read_many({"a": ok, "b": bad})
+    def broken():
+        raise TypeError("secret text from the answer")
+
+    out = read_many({"a": ok, "b": bad, "c": broken})
     assert out["a"] == "read" and out["b"].status == "unreachable"
+    assert out["c"].status == "bad_response" and "secret" not in str(out["c"])
     assert read_many({}) == {}
+
+
+def test_a_job_doesnt_show_its_login():
+    call = job(lambda *a, **kw: (a, kw), "192.0.2.10", password="hunter2")
+    assert call() == (("192.0.2.10",), {"password": "hunter2"})
+    assert "hunter2" not in repr(call)

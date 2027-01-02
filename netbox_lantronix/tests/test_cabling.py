@@ -230,6 +230,8 @@ def test_drift_is_reported_when_a_finding_blocks_the_fix():
 def test_patch_panel_cable_is_never_drift():
     plan = plan_cables([port(3)], {"p3": OTHER}, [])
     assert plan.drift == []
+
+
 NOW = datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
 
 

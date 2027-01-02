@@ -11,7 +11,6 @@ the Percepxion password, and is never stored in the database.
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
-from functools import partial
 
 from django.db import transaction
 from netbox.plugins import get_plugin_config
@@ -138,7 +137,7 @@ def run(source, states, devices, now, logger, reader=None, offered=None) -> list
             continue
         host = address(c.link)
         if c.cert_sha256 and c.pinned_address == host:
-            jobs[("read", c.pk)] = partial(
+            jobs[("read", c.pk)] = slccheck.job(
                 reader,
                 host,
                 c.cert_sha256,
@@ -149,14 +148,14 @@ def run(source, states, devices, now, logger, reader=None, offered=None) -> list
         else:
             # No pin, or a pin set for another address: whoever changed the address may now
             # hold it. Read only the certificate offered there; no login is sent.
-            jobs[("offer", c.pk)] = partial(offered, host, networks=login["networks"])
+            jobs[("offer", c.pk)] = slccheck.job(offered, host, networks=login["networks"])
     results = slccheck.read_many(jobs)
     # A certificate that no longer matches: read what the SLC offers now, for the admin.
     mismatched = {}
     for c in due:
         r = results.get(("read", c.pk))
         if isinstance(r, slccheck.SlcError) and r.status == "pin_mismatch":
-            mismatched[("offer", c.pk)] = partial(
+            mismatched[("offer", c.pk)] = slccheck.job(
                 offered, address(c.link), networks=login["networks"]
             )
     results.update(slccheck.read_many(mismatched))
@@ -179,7 +178,11 @@ def run(source, states, devices, now, logger, reader=None, offered=None) -> list
                 )
             else:
                 status = "awaiting_pin"
-                message = "Compare the offered certificate with the SLC's own, then pin it"
+                message = (
+                    slccheck.FACTORY_MESSAGE
+                    if offered_pin in slccheck.FACTORY_PINS
+                    else "Compare the offered certificate with the SLC's own, then pin it"
+                )
             if isinstance(offer, slccheck.SlcError) and not c.cert_sha256:
                 status, message = offer.status, str(offer)
             c.record(

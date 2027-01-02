@@ -8,6 +8,7 @@ from unittest import mock
 
 from core.choices import JobStatusChoices
 from core.models import Job, ObjectType
+from dcim.models import Device
 from django.core.cache import cache
 from django.test import TestCase
 from django.urls import reverse
@@ -18,7 +19,7 @@ from ..forms import SlcCheckForm
 from ..jobs import SyncJob, WatchJob
 from ..models import DeviceLink, ModelRule, PercepxionDrift, PercepxionSource, SlcCheck
 from ..percepxion.chat import Target
-from ..percepxion.slccheck import SlcError, SlcPort, SlcRead
+from ..percepxion.slccheck import FACTORY_PINS, SlcError, SlcPort, SlcRead
 from ..slc_checks import SlcLoginConfigError, login_settings
 from .netbox_fixtures import make_world
 from .test_event_sync import A, B, TwoUnitClient, fake_percepxion, search_ports
@@ -273,6 +274,69 @@ class SlcCheckPagesTest(_World):
         saved = form.save()
         self.assertEqual((saved.cert_sha256, saved.pinned_address), (OFFERED, "192.0.2.10"))
 
+    def test_the_factory_certificate_cant_be_pinned(self):
+        (factory,) = FACTORY_PINS
+        typed = {"link": self.link.pk, "enabled": True, "cert_sha256": factory}
+        self.assertFalse(SlcCheckForm(instance=self.check, data=typed).is_valid())
+        self.check.refresh_from_db()
+        self.check.offered_sha256 = factory
+        offered = {**typed, "cert_sha256": "", "trust_offered": True, "offered_seen": factory}
+        self.assertFalse(SlcCheckForm(instance=self.check, data=offered).is_valid())
+        url = reverse("plugins-api:netbox_lantronix-api:slccheck-detail", args=[self.check.pk])
+        r = self.client.patch(url, {"cert_sha256": factory}, content_type="application/json")
+        self.assertEqual(r.status_code, 400, r.content)
+
+    def test_a_list_of_checks_keeps_each_pin_with_its_own_address(self):
+        link_b = DeviceLink.objects.get(percepxion_device_id=B)
+        DeviceLink.objects.filter(pk=link_b.pk).update(mgmt_ip="192.0.2.20")
+        SlcCheck.objects.all().delete()
+        url = reverse("plugins-api:netbox_lantronix-api:slccheck-list")
+        body = [
+            {"link": self.link.pk, "cert_sha256": PIN},
+            {"link": link_b.pk, "cert_sha256": ""},
+        ]
+        for items in (body, body[::-1]):
+            r = self.client.post(url, items, content_type="application/json")
+            self.assertEqual(r.status_code, 201, r.content)
+            self.assertEqual(
+                dict(SlcCheck.objects.values_list("link_id", "pinned_address")),
+                {self.link.pk: "192.0.2.10", link_b.pk: ""},
+            )
+            SlcCheck.objects.all().delete()
+
+    def test_checks_drift_and_metrics_stop_at_devices_the_user_may_view(self):
+        from ..models import CableDrift
+        from .netbox_fixtures import grant
+
+        self.slc_ports = {1: SlcPort(1, "Disconnected")}
+        self.watch()
+        self.watch()
+        api = "plugins-api:netbox_lantronix-api:"
+        pages = (
+            reverse("plugins:netbox_lantronix:slccheck_list"),
+            reverse("plugins:netbox_lantronix:percepxiondrift_list"),
+            reverse("plugins:netbox_lantronix:cabledrift_list"),
+            reverse(api + "slccheck-list"),
+            reverse(api + "metrics"),
+        )
+        one = reverse("plugins:netbox_lantronix:slccheck", args=[self.check.pk])
+        self.assertContains(self.client.get(pages[-1]), 'device="SLC-A"')
+        operator = User.objects.create(username="site-b")
+        models = [SlcCheck, DeviceLink, PercepxionSource, PercepxionDrift, CableDrift]
+        grant(operator, models, ["view", "add"])
+        grant(operator, [Device], ["view"], constraints={"name": "SLC-B"})
+        self.client.force_login(operator)
+        for url in pages:
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 200, url)
+            self.assertNotContains(response, "SLC-A")
+        self.assertContains(self.client.get(pages[-1]), 'device="SLC-B"')
+        self.assertEqual(self.client.get(one).status_code, 404)
+        SlcCheck.objects.all().delete()
+        r = self.client.post(pages[3], {"link": self.link.pk}, content_type="application/json")
+        self.assertEqual(r.status_code, 400, r.content)
+        self.assertNotIn("SLC-A", r.content.decode())
+
     def test_api_keeps_results_read_only(self):
         url = reverse("plugins-api:netbox_lantronix-api:slccheck-detail", args=[self.check.pk])
         response = self.client.patch(
@@ -291,7 +355,7 @@ class SlcCheckPagesTest(_World):
 
         operator = User.objects.create(username="operator")
         grant(operator, [SlcCheck], ["view", "add", "change"])
-        grant(operator, [DeviceLink], ["view"])
+        grant(operator, [DeviceLink, Device], ["view"])
         form_class = _pin_guarded_form(operator)
         # Turning a check off is allowed; changing its pin isn't.
         off = form_class(
@@ -321,7 +385,7 @@ class SlcCheckPagesTest(_World):
 
         operator = User.objects.create(username="operator2")
         grant(operator, [SlcCheck], ["view", "change"])
-        grant(operator, [DeviceLink], ["view"])
+        grant(operator, [DeviceLink, Device], ["view"])
         DeviceLink.objects.filter(pk=self.link.pk).update(mgmt_ip="192.0.2.99")
         self.client.force_login(operator)
         url = reverse("plugins-api:netbox_lantronix-api:slccheck-detail", args=[self.check.pk])
@@ -336,7 +400,7 @@ class SlcCheckPagesTest(_World):
 
         operator = User.objects.create(username="operator3")
         grant(operator, [SlcCheck], ["view", "change"])
-        grant(operator, [DeviceLink], ["view"])
+        grant(operator, [DeviceLink, Device], ["view"])
         # May pin only checks on SLC-B.
         grant(operator, [SlcCheck], ["pin"], constraints={"link__device__name": "SLC-B"})
         self.client.force_login(operator)

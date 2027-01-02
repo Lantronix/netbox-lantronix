@@ -187,12 +187,12 @@ class SlcCheckSerializer(NetBoxModelSerializer):
     cert_sha256 = serializers.CharField(required=False, allow_blank=True, max_length=200)
 
     def validate_cert_sha256(self, value):
-        from ..percepxion.slccheck import normalize_pin
+        from ..percepxion.slccheck import check_pin
 
         if not (value or "").strip():
             return ""
         try:
-            return normalize_pin(value)
+            return check_pin(value)
         except ValueError as exc:
             raise serializers.ValidationError(str(exc)) from None
 
@@ -229,16 +229,30 @@ class SlcCheckSerializer(NetBoxModelSerializer):
         )
         brief_fields = ("id", "url", "display", "enabled", "status")
 
-    def validate(self, data):
-        # Before super(): NetBox's validate() copies the new values onto the instance.
-        from ..models import may_pin
+    def validate_link(self, link):
+        from ..views import links_for
 
         request = self.context.get("request")
+        if request is not None:
+            visible = DeviceLink.objects.restrict(request.user, "view")
+            if not links_for(request.user, visible).filter(pk=link.pk).exists():
+                raise serializers.ValidationError("No console server link with that ID")
+        return link
+
+    def _plan_pin(self, data):
+        """Where the pin in ``data`` is bound, and whether that changes it."""
         prior = self.instance.pin_state() if self.instance else ("", None, "")
         cert = data.get("cert_sha256", prior[0])
         link = data.get("link", self.instance.link if self.instance else None)
         self._pinned = SlcCheck.pinned_after(prior, cert, link)
         self._pin_change = SlcCheck.is_pin_change(prior, cert, self._pinned)
+
+    def validate(self, data):
+        # Before super(): NetBox's validate() copies the new values onto the instance.
+        from ..models import may_pin
+
+        request = self.context.get("request")
+        self._plan_pin(data)
         if self._pin_change and request is not None and not may_pin(request.user, self.instance):
             from rest_framework.exceptions import PermissionDenied
 
@@ -261,6 +275,9 @@ class SlcCheckSerializer(NetBoxModelSerializer):
         return obj
 
     def create(self, validated_data):
+        # Again for this item: a list is validated in full, by one serializer, before the first
+        # create.
+        self._plan_pin(validated_data)
         validated_data["pinned_address"] = self._pinned
         return self._check_saved(super().create(validated_data))
 

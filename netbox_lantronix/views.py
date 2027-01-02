@@ -35,6 +35,14 @@ def links_for(user, queryset=None):
     return queryset.filter(device__in=Device.objects.restrict(user, "view"))
 
 
+def on_visible_devices(user, queryset, device):
+    """Records whose device (the field path ``device``) the user may view. Like a link, an SLC
+    check or a drift record shows its device's name and more."""
+    from dcim.models import Device
+
+    return queryset.filter(**{f"{device}__in": Device.objects.restrict(user, "view")})
+
+
 def current_findings(queryset, sources=None):
     """Findings from each source's last finished full run, so a settled one leaves the list.
     Focused runs record none. A source with no full run on record keeps all its findings."""
@@ -273,21 +281,29 @@ class CableDriftListView(generic.ObjectListView):
     filterset = filtersets.CableDriftFilterSet
     actions = {}
 
+    def get_queryset(self, request):
+        return on_visible_devices(request.user, super().get_queryset(request), "port__device")
+
 
 #
 # Direct SLC checks
 #
 
 
+class _VisibleChecks:
+    def get_queryset(self, request):
+        return on_visible_devices(request.user, super().get_queryset(request), "link__device")
+
+
 @register_model_view(SlcCheck, "list", path="", detail=False)
-class SlcCheckListView(generic.ObjectListView):
+class SlcCheckListView(_VisibleChecks, generic.ObjectListView):
     queryset = SlcCheck.objects.select_related("link", "link__device")
     table = tables.SlcCheckTable
     filterset = filtersets.SlcCheckFilterSet
 
 
 @register_model_view(SlcCheck)
-class SlcCheckView(generic.ObjectView):
+class SlcCheckView(_VisibleChecks, generic.ObjectView):
     queryset = SlcCheck.objects.select_related("link", "link__device", "link__source")
 
     def get_extra_context(self, request, instance):
@@ -299,7 +315,7 @@ class SlcCheckView(generic.ObjectView):
 
 @register_model_view(SlcCheck, "add", detail=False)
 @register_model_view(SlcCheck, "edit")
-class SlcCheckEditView(generic.ObjectEditView):
+class SlcCheckEditView(_VisibleChecks, generic.ObjectEditView):
     queryset = SlcCheck.objects.all()
     form = forms.SlcCheckForm
 
@@ -318,6 +334,12 @@ def _pin_guarded_form(user):
     from .models import may_pin
 
     class Guarded(forms.SlcCheckForm):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.fields["link"].queryset = links_for(
+                user, DeviceLink.objects.restrict(user, "view")
+            )
+
         def clean(self):
             data = super().clean()
             if self.pin_change and not may_pin(user, self.instance if self.instance.pk else None):
@@ -338,7 +360,7 @@ def _pin_guarded_form(user):
 
 
 @register_model_view(SlcCheck, "delete")
-class SlcCheckDeleteView(generic.ObjectDeleteView):
+class SlcCheckDeleteView(_VisibleChecks, generic.ObjectDeleteView):
     queryset = SlcCheck.objects.all()
 
 
@@ -348,3 +370,6 @@ class PercepxionDriftListView(generic.ObjectListView):
     table = tables.PercepxionDriftTable
     filterset = filtersets.PercepxionDriftFilterSet
     actions = {}
+
+    def get_queryset(self, request):
+        return on_visible_devices(request.user, super().get_queryset(request), "link__device")

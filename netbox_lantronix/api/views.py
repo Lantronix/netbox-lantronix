@@ -28,7 +28,7 @@ from ..models import (
 from ..percepxion import metrics
 from ..percepxion.events import MAX_BODY, EventRejected, parse, verify
 from ..sanitize import safe_id
-from ..views import SYNC_PERM, links_for
+from ..views import SYNC_PERM, links_for, on_visible_devices
 from . import serializers
 
 log = logging.getLogger("netbox_lantronix.events")
@@ -172,6 +172,9 @@ class SlcCheckViewSet(NetBoxModelViewSet):
     serializer_class = serializers.SlcCheckSerializer
     filterset_class = filtersets.SlcCheckFilterSet
 
+    def get_queryset(self):
+        return on_visible_devices(self.request.user, super().get_queryset(), "link__device")
+
 
 class DeviceTypeOverrideViewSet(NetBoxModelViewSet):
     queryset = DeviceTypeOverride.objects.all()
@@ -187,7 +190,8 @@ class MetricsView(APIView):
     calls Percepxion.
 
     Needs a NetBox token (or session) whose user may view Percepxion sources; only the sources,
-    cable drift, Percepxion drift and SLC checks that user may view are reported. Sources with
+    devices, cable drift, Percepxion drift and SLC checks that user may view are reported. A
+    console server NetBox has no device for yet is reported with its source. Sources with
     the change watch off have nothing to report and are left out."""
 
     permission_classes = (permissions.IsAuthenticated,)
@@ -206,7 +210,16 @@ class MetricsView(APIView):
             )
         )
         snaps = cache.get_many([metrics_key(s.pk) for s in sources])
-        stored = [(snaps.get(metrics_key(s.pk)), 3 * 60 * s.watch_interval) for s in sources]
+        linked = DeviceLink.objects.filter(source__in=sources)
+        hidden = set(
+            linked.exclude(pk__in=links_for(request.user, linked)).values_list(
+                "percepxion_device_id", flat=True
+            )
+        )
+        stored = [
+            (self._without(snaps.get(metrics_key(s.pk)), hidden), 3 * 60 * s.watch_interval)
+            for s in sources
+        ]
         names = {}
         for snap, _ in stored:
             for device_id, d in ((snap or {}).get("devices") or {}).items():
@@ -223,9 +236,19 @@ class MetricsView(APIView):
         return HttpResponse(metrics.render(fams), content_type=metrics.CONTENT_TYPE)
 
     @staticmethod
+    def _without(snap, hidden):
+        """The snapshot without the console servers the user may not view."""
+        if not snap or not hidden:
+            return snap
+        out = dict(snap)
+        for key in ("devices", "ports"):
+            out[key] = {k: v for k, v in (snap.get(key) or {}).items() if k not in hidden}
+        return out
+
+    @staticmethod
     def _percepxion_drift(user, sources, names):
         records = (
-            PercepxionDrift.objects.restrict(user, "view")
+            on_visible_devices(user, PercepxionDrift.objects.restrict(user, "view"), "link__device")
             .filter(link__source__in=sources, closed__isnull=True)
             .select_related("link", "link__device")
         )
@@ -242,7 +265,7 @@ class MetricsView(APIView):
     @staticmethod
     def _slc_checks(user, sources, names):
         checks = (
-            SlcCheck.objects.restrict(user, "view")
+            on_visible_devices(user, SlcCheck.objects.restrict(user, "view"), "link__device")
             .filter(link__source__in=sources, enabled=True)
             .select_related("link", "link__device")
         )
@@ -259,7 +282,7 @@ class MetricsView(APIView):
     @staticmethod
     def _drift(user, sources, names):
         records = (
-            CableDrift.objects.restrict(user, "view")
+            on_visible_devices(user, CableDrift.objects.restrict(user, "view"), "port__device")
             .filter(source__in=sources, closed__isnull=True)
             .select_related("port", "port__device")
         )

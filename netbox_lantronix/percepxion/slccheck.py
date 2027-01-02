@@ -14,7 +14,10 @@ Safety rules, in the order a reviewer checks them:
   match. There's no way to skip the check.
   ``offered_fingerprint`` reads the certificate an SLC offers now, without logging in, so an
   administrator can compare it and pin it.
-- One session per check: log in, read ports once, log out, even when the read fails.
+- A pin for the certificate SLCs ship with is refused before anything is sent (``check_pin``):
+  other units answer with it too.
+- One session per check: log in, read ports once, log out, even when the read fails. Each answer
+  is limited in size, and each connection in time, so an SLC can't hold up the others.
 - Nothing is contacted outside the networks an administrator allows (``parse_networks``);
   with none allowed, nothing is contacted. Loopback, link-local, multicast, reserved and
   unspecified addresses are refused, IPv4 written as IPv6 included.
@@ -31,7 +34,9 @@ import hashlib
 import ipaddress
 import json
 import re
+import socket
 import ssl
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -45,6 +50,9 @@ SETTLE_SECONDS = 120  # a port the SLC changed this recently isn't compared yet
 CLOCK_AHEAD_SECONDS = 300  # SLC timestamps this far in the future are ignored, not trusted
 CONNECT_TIMEOUT = 10
 READ_TIMEOUT = 30  # 16 ports took 3 to 4 seconds on 9.8.0.0
+CONNECTION_SECONDS = 60  # READ_TIMEOUT starts again with every byte; this doesn't
+MAX_BODY = 2 * 1024 * 1024
+MAX_PORT = 999
 WORKERS = 4
 PASSWORD_MAX_DAYS = 90
 VALUE_MAX = 64
@@ -65,6 +73,14 @@ STATUSES = (
     "percepxion_offline",
 )
 DRIFT_KINDS = ("state", "device")
+# The certificate an SLC 9000 ships with. Other units have it too, so a pin on it doesn't say
+# which one answered: no login is sent for such a pin.
+FACTORY_PINS = frozenset({"ad3acd6b6d43b19f3f2926a8c858eafe6d79aa43287af1f211b2a6c09f5e3299"})
+FACTORY_MESSAGE = (
+    "This is the certificate SLCs ship with, which doesn't identify one SLC. "
+    "Give the SLC its own certificate, then pin that"
+)
+_TOKEN = re.compile(r"^[\x21-\x7e]{1,4096}$")
 _PIN = re.compile(r"^[0-9a-f]{64}$")
 _EMPTY = ("", "null", "none", "<none>")
 
@@ -86,6 +102,14 @@ def normalize_pin(text: str) -> str:
     pin = re.sub(r"[\s:]", "", raw).lower()
     if not _PIN.match(pin):
         raise ValueError("Enter the certificate's SHA-256 fingerprint: 64 hex digits")
+    return pin
+
+
+def check_pin(text: str) -> str:
+    """``normalize_pin``, refusing the certificate SLCs ship with. Raises ValueError."""
+    pin = normalize_pin(text)
+    if pin in FACTORY_PINS:
+        raise ValueError(FACTORY_MESSAGE)
     return pin
 
 
@@ -163,7 +187,7 @@ def _text(value) -> str:
 def _timestamp(value) -> float | None:
     try:
         return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError, OSError):
         return None
 
 
@@ -187,9 +211,9 @@ def parse_ports(body) -> dict[int, SlcPort]:
             continue
         try:
             number = int(item.get("id"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue  # U1, U2 and other non-numbered ports
-        if number <= 0:
+        if not 0 < number <= MAX_PORT:
             continue
         out[number] = SlcPort(
             number=number,
@@ -203,7 +227,7 @@ def parse_ports(body) -> dict[int, SlcPort]:
 
 def _device_ports(value) -> str:
     """The device-port part of an SLC port list ("1-16,U1" -> "1-16"); U ports don't count."""
-    tokens = [t.strip() for t in str(value or "").split(",")]
+    tokens = [t.strip() for t in clean_text(value, 200).split(",")]
     return ",".join(t for t in tokens if t and t.lower() not in _EMPTY and t[:1] not in "Uu")
 
 
@@ -212,7 +236,7 @@ def login_warnings(user: Mapping | None) -> list[str]:
     if not isinstance(user, Mapping):
         return []
     out = []
-    rights = {r.strip() for r in str(user.get("permissions") or "").split(",") if r.strip()}
+    rights = {r.strip() for r in clean_text(user.get("permissions"), 200).split(",") if r.strip()}
     extra = sorted(rights - {"do"})
     if extra:
         out.append(
@@ -253,12 +277,38 @@ class SlcRead:
     seconds: float = 0.0
 
 
+def _cut(sock) -> None:
+    try:
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)  # wakes a read waiting in another thread
+    except (OSError, ValueError):
+        pass  # already closed
+
+
 def _pool(address: str, pin: str):
     import urllib3
+    from urllib3.connection import HTTPSConnection
+
+    timers: list[threading.Timer] = []
+
+    class Connection(HTTPSConnection):
+        def connect(self):
+            super().connect()
+            timer = threading.Timer(CONNECTION_SECONDS, _cut, (self.sock,))
+            timer.daemon = True
+            timer.start()
+            timers.append(timer)
+
+    class Pool(urllib3.HTTPSConnectionPool):
+        ConnectionCls = Connection
+
+        def close(self):
+            for timer in timers:
+                timer.cancel()
+            super().close()
 
     # The pin replaces CA and host name checks. urllib3 compares it right after the handshake,
     # before any request, so a mismatched certificate never sees the login.
-    return urllib3.HTTPSConnectionPool(
+    return Pool(
         address,
         port=443,
         cert_reqs="CERT_NONE",
@@ -281,7 +331,14 @@ def _request(pool, method: str, path: str, token: str | None = None, body=None):
             API + path,
             headers=headers,
             body=json.dumps(body) if body is not None else None,
+            preload_content=False,
+            decode_content=False,  # a small compressed answer could expand without limit
         )
+        data = r.read(MAX_BODY + 1, decode_content=False)
+        if len(data) > MAX_BODY:
+            r.close()
+            raise SlcError("bad_response", "The SLC's answer was too large")
+        r.release_conn()
     except urllib3.exceptions.SSLError as exc:
         if "fingerprint" in str(exc).lower():
             raise SlcError(
@@ -290,13 +347,13 @@ def _request(pool, method: str, path: str, token: str | None = None, body=None):
         raise SlcError("unreachable", "TLS with the SLC failed") from None
     except urllib3.exceptions.HTTPError as exc:
         raise SlcError("unreachable", f"The SLC didn't answer: {exc.__class__.__name__}") from None
-    return r.status, r.data
+    return r.status, data
 
 
 def _json(data: bytes):
     try:
         return json.loads(data or b"null")
-    except ValueError:
+    except (ValueError, RecursionError):
         raise SlcError("bad_response", "The SLC's answer wasn't JSON") from None
 
 
@@ -314,8 +371,18 @@ def read_ports(
         raise SlcError("awaiting_pin", "No certificate is pinned for this SLC")
     if not username or not password:
         raise SlcError("no_login", "No SLC login is configured")
+    pin = normalize_pin(pin)
+    if pin in FACTORY_PINS:
+        raise SlcError("awaiting_pin", f"{FACTORY_MESSAGE}. No login was sent")
     address = check_address(host, networks)
-    pool = (pool_factory or _pool)(address, normalize_pin(pin))
+    pool = (pool_factory or _pool)(address, pin)
+    try:
+        return _read_session(pool, username, password, clock)
+    finally:
+        pool.close()
+
+
+def _read_session(pool, username: str, password: str, clock: Callable[[], float]) -> SlcRead:
     started = clock()
     status, data = _request(
         pool, "POST", "/user/login", body={"username": username, "password": password}
@@ -324,7 +391,7 @@ def read_ports(
         raise SlcError("login_failed", f"The SLC refused the login (HTTP {status})")
     answer = _json(data)
     token = answer.get("token") if isinstance(answer, dict) else None
-    if not token:
+    if not isinstance(token, str) or not _TOKEN.match(token):
         raise SlcError("bad_response", "The SLC's login answer had no session token")
     try:
         status, data = _request(pool, "GET", "/ports", token)
@@ -344,14 +411,24 @@ def read_ports(
     return SlcRead(ports, login_warnings(answer.get("user")), round(clock() - started, 2))
 
 
+def job(call: Callable, *args, **kwargs) -> Callable:
+    """A call for ``read_many``. Unlike a ``functools.partial``, printing it shows no login."""
+    return lambda: call(*args, **kwargs)
+
+
 def read_many(jobs: Mapping[str, Callable[[], SlcRead]], workers: int = WORKERS) -> dict:
-    """Run several reads a few at a time. {key: SlcRead or SlcError}; never raises SlcError."""
+    """Run several reads a few at a time. {key: SlcRead or SlcError}. An answer that breaks one
+    read is that SLC's error; the others still finish."""
 
     def one(fn):
         try:
             return fn()
         except SlcError as exc:
             return exc
+        except Exception as exc:  # noqa: BLE001 - names only the type: the text may quote the answer
+            return SlcError(
+                "bad_response", f"The SLC's answer couldn't be read ({exc.__class__.__name__})"
+            )
 
     if not jobs:
         return {}

@@ -185,9 +185,9 @@ _TEAMS_MD = re.compile(r"([\\`*_~\[\]()#>!|])")
 _TEAMS_LIST = re.compile(r"^(\s*)([-+]|\d+\.)(\s)")
 
 
-def _teams_esc(value: str) -> str:
-    """Backslash-escape the Markdown Adaptive Card text renders, so a device-supplied value
-    can't add links or formatting."""
+def markdown_esc(value: str) -> str:
+    """Backslash-escape Markdown, as Adaptive Cards and notes render it, so a device-supplied
+    value can't add links or formatting."""
     return _TEAMS_LIST.sub(r"\1\\\2\3", _TEAMS_MD.sub(r"\\\1", _s(value)))
 
 
@@ -254,7 +254,8 @@ def render_slack(ev: ChatEvent) -> dict:
         "text": _slack_esc(fallback(ev)),
         "blocks": [
             {"type": "header", "text": {"type": "plain_text", "text": _cut(title(ev))[:150]}},
-            {"type": "section", "text": {"type": "mrkdwn", "text": lines}},
+            # verbatim: Slack would turn a URL in a device's own name into a link.
+            {"type": "section", "text": {"type": "mrkdwn", "text": lines, "verbatim": True}},
             {"type": "context", "elements": [{"type": "mrkdwn", "text": ctx}]},
         ],
     }
@@ -264,18 +265,18 @@ def render_teams(ev: ChatEvent) -> dict:
     body = [
         {
             "type": "TextBlock",
-            "text": _teams_esc(_cut(title(ev))),
+            "text": markdown_esc(_cut(title(ev))),
             "weight": "Bolder",
             "size": "Medium",
             "wrap": True,
         },
         {
             "type": "FactSet",
-            "facts": [{"title": _teams_esc(k), "value": _teams_esc(v)} for k, v in facts(ev)],
+            "facts": [{"title": markdown_esc(k), "value": markdown_esc(v)} for k, v in facts(ev)],
         },
         {
             "type": "TextBlock",
-            "text": _teams_esc(context_line(ev)),
+            "text": markdown_esc(context_line(ev)),
             "isSubtle": True,
             "size": "Small",
             "wrap": True,
